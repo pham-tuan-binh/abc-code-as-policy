@@ -1,0 +1,47 @@
+# Evals of RL checkpoints on the fixed rows, beside or after training (rl.sh evalpoint, quickeval, finaleval20, final),
+# on 4x H100. From the checkout root, for example step 70 at deployment cap 20:
+#
+#   sky jobs launch -n abc-ggrpo-eval abc-halo/evaluation/rl-evals.sky.yaml --use-spot -y -d \
+#     --env STEP="finaleval20 long12:step70"
+#
+# Reads checkpoints from the RL bucket and the start adapter from the SFT bucket; results go to the RL bucket.
+name: abc-ggrpo-rl
+
+resources:
+  infra: gcp
+  instance_type: a3-highgpu-4g
+  accelerators: H100:4
+  image_id: projects/deeplearning-platform-release/global/images/common-cu129-ubuntu-2204-nvidia-580-v20261125
+  disk_size: 1000
+  disk_tier: high
+
+workdir: .
+
+file_mounts:
+  ~/scratch/rlckpt:
+    name: abc-ggrpo-ckpt-0
+    store: gcs
+    mode: MOUNT_CACHED
+    persistent: true
+  ~/scratch/sftckpt:              # the SFT run's checkpoint bucket (read only): the start adapter
+    name: ${SFT_BUCKET}
+    store: gcs
+    mode: MOUNT_CACHED
+    persistent: true
+
+envs:
+  STEP: none
+  SFT_BUCKET: abc-one-ckpt-0      # the SFT run's checkpoint bucket
+  START: one-3980
+  START_CKPT: /home/gcpuser/scratch/sftckpt/checkpoint-3980
+
+setup: |
+  set -euo pipefail
+  sudo chown "$(id -u)" ~/scratch   # the bucket mounts below it create it as root
+  timeout 900 bash abc-halo/infra/sky/host_setup.sh halo   # ~6 min normally; a dead apt mirror retried for 40 min (Dec 9)
+
+run: |
+  set -euo pipefail
+  sudo docker inspect abc-halo >/dev/null 2>&1 && [ "$(sudo docker inspect -f '{{.State.Running}}' abc-halo)" = true ] \
+      || bash abc-halo/infra/sky/halo_container.sh   # a container left created-but-not-running is rebuilt (run one)
+  [ "$STEP" = none ] || bash abc-halo/train/rl.sh $STEP

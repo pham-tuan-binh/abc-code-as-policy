@@ -1,0 +1,2017 @@
+diff --git a/agent-docs/reference/configuration-reference.md b/agent-docs/reference/configuration-reference.md
+index d7f408e5..75f6aeb2 100644
+--- a/agent-docs/reference/configuration-reference.md
++++ b/agent-docs/reference/configuration-reference.md
+@@ -529,6 +529,7 @@ environment_kwargs:
+ | `rollout_chat_template_kwargs` | `dict` | `{}` | Chat-template variables sent with every rollout request (`chat_template_kwargs`) and applied to the trainer's own renders, so both sides see one template state. The stock Qwen3.6 template reads `preserve_thinking`: with the env's `carry_reasoning`, the carried previous-turn reasoning stays rendered past a user message (a recovery nudge). The shipped `qwen3.6-reasoning-effort.jinja` reads it too: `false` renders no think block on a turn that carries no reasoning while thinking is on ([RL chat template](../models/qwen3_5.md#rl-chat-template)). `reasoning_effort` is refused here: it is per episode and travels as the request's top-level field (SGLang also gets an exact nested copy, the spelling it lets override that field). A profile key (`reasoning_budget`, `reasoning_price`) is refused here too, at trainer construction, and `enable_thinking` when the config is parsed: `rollout_thinking` writes it. |
+ | `rollout_thinking` | `bool` | `True` | Sample the policy with a reasoning block per turn. `false` adds `enable_thinking: false` to `rollout_chat_template_kwargs`, needs a chat template that reads the switch, and refuses the reasoning-only knobs ([Thinking off](../training-methods/async-grpo/reasoning.md#thinking-off)). |
+ | `train_on_sampled_tokens` | `bool` | `True` | Train on the server's actual sampled token ids (each assistant turn a training row sharing the trajectory advantage) instead of re-tokenizing a chat-template re-render, which eliminates re-tokenization mismatch. On vLLM this needs the server's `--return-tokens-as-token-ids` (passed by `docker-compose.vllm.yml`); on SGLang the capture is per-request and needs no server flag. Falls back to a single re-tokenized row for any trajectory with an uncaptured turn. An environment whose view rewrites earlier turns (`rewrites_history_in_view`) requires it ([Single-row fallback](../training-methods/async-grpo/objective.md#single-row-fallback)). Off, the IS correction is disabled. A run whose vLLM reasoning cap can bind (`rollout_max_thinking_tokens`, or `rollout_max_tokens` less `rollout_max_answer_tokens`) and whose `rollout_reasoning_end_token` resolves is refused at construction without the correction (this and `vllm_importance_sampling_correction`), since the reasoning closes the engine forces leave the loss only through its ratio. |
++| `train_on_image_observations` | `bool` | `False` | Train on the `image_url` parts (base64 data URIs) of the environment's observations: each per-turn row takes the images its request carried, rebuilt with the checkpoint processor's image processor and checked against the placeholder count in the engine's prompt ids, and scores on the full-logits path. Qwen3-VL, dense Qwen3.5 and Gemma 4 only, refused at construction on any other family and under TP or ETP. Refused beside `train_on_sampled_tokens: false`, `packed_microbatch_tokens`, `routing_replay`, `score_centering_top_k`, `loss_forward_importance_weights` and `isr_engine_reference`. Off, an episode showing an image fails the step. CPU-tested only. See [Image observations](../training-methods/async-grpo/objective.md#image-observations). |
+ | `max_train_row_tokens` | `int \| None` | `None` | Longest training row (prompt + completion tokens) a training rank takes; `None` = no cap beyond the context check. A per-turn row over it is left out of the batch while the episode's other turns still train; a whole-trajectory row over it trains as a zero-weight row. Logged as `sampling/rows_over_cap_frac`: rows left out over rows left out plus rows that train. A memory bound for the training ranks, below the context check (which rejects rows the served model could not have produced). Refused: a bool, a non-int, a value below 1, or one at or below `rollout_max_tokens`, since a row is prompt + completion and such a cap would leave out every turn that used its budget. |
+ | `drop_degenerate_groups` | `bool` | `True` | Drop GRPO groups whose completions all settled the same environment reward (grade, shaping and external scores; the trainer's reasoning price and floor excluded: judged with them, a group tied on everything else would train on its reasoning lengths alone). Restores effective batch size on sparse verifiable rewards; logged as `sampling/degenerate_group_frac`. |
+ | `balance_token_mass` | `bool` | `False` | Scale down the heavier sign of each generation round's advantages so its token-weighted advantage mass (each token weighted by its truncated IS ratio, across all ranks) nets to zero, the negative mass of untrainable turns, which train on a negative advantage only, included. Requires `loss_type` `cispo`, `dapo` or `dr_grpo`, `top_entropy_quantile: 1.0` and no `off_policy_mask_threshold` (raises otherwise). Logged as `advantage/net_token_mass` (the trainable rows' share before balancing, also with the knob off), `advantage/token_mass_scale` and `advantage/negative_only_mass` (the untrainable rows' share of the trained mass). See [Token-mass balance](../training-methods/async-grpo/objective.md#token-mass-balance). |
+diff --git a/agent-docs/training-methods/async-grpo/README.md b/agent-docs/training-methods/async-grpo/README.md
+index 16a39c09..f24c2d64 100644
+--- a/agent-docs/training-methods/async-grpo/README.md
++++ b/agent-docs/training-methods/async-grpo/README.md
+@@ -48,7 +48,8 @@ entry, or an `answer_field` renamed away from `answer`, that names no column rai
+ - A message-list `prompt` reduces to its **last `user` turn** in training and the eval runner alike, since the
+   environment builds the conversation itself. A content-part list hands over its `text` parts concatenated. A
+   conversation with no `user` turn, or whose last `user` turn carries any other part, fails the batch on every rank;
+-  the script refuses an image part earlier, while it processes the dataset.
++  the script refuses an image part earlier, while it processes the dataset. Images reach the policy through the
++  environment's observations instead ([Image observations](objective.md#image-observations)).
+ - The trainer forces `remove_unused_columns: false` (warning when a config sets it true): pruning would strip `answer`
+   and the `context_fields` columns.
+ - The environment owns the system turn, the tool schema and the episode's level: there is no `system_prompt` field,
+diff --git a/agent-docs/training-methods/async-grpo/environments/README.md b/agent-docs/training-methods/async-grpo/environments/README.md
+index 52564215..c4c1285a 100644
+--- a/agent-docs/training-methods/async-grpo/environments/README.md
++++ b/agent-docs/training-methods/async-grpo/environments/README.md
+@@ -73,6 +73,7 @@ Every environment accepts these `environment_kwargs`, beside the top-level `max_
+ | `reasoning_effort` | `None` (code contests `medium`) | `low` / `medium` / `high` / `random` CoT steer ([Effort levels](../reasoning.md#effort-levels)) |
+ | `carry_reasoning` | `false` | Sends the last assistant turn's reasoning back to the engine; vLLM only ([Carried reasoning](../episodes.md#carried-reasoning)) |
+ | `max_length_cutoff_recoveries` | `null` | Unproductive turns (engine-cut, or no visible content and no tool call) one episode may retry; an integer `>= 0`, `null` = all within `max_turns` ([Unproductive turns](../episodes.md#unproductive-turns)) |
++| `max_prompt_images` | `null` | The view keeps only the last that many image parts of the conversation, each earlier one replaced by a text marker; an integer `>= 1`, `null` = every image. Set, the view rewrites earlier turns (`rewrites_history_in_view`) ([Image observations](../objective.md#image-observations)) |
+ | `requires_answer` | `false`; `true` for code contests, `exam_qa`, `qa_search`, the ReAct presets and [`swe`](tasks/swe.md#reward) (unless judge-only) | The reward grades against the dataset's `answer` column, so a dataset without one is refused at trainer construction; code contests refuse `false` |
+ 
+ Reward and penalty knobs are magnitudes (≥ 0); a negative value raises. A bare `environment_kwargs:` header reads as null and raises: comment it out, or list its keys.
+diff --git a/agent-docs/training-methods/async-grpo/environments/custom.md b/agent-docs/training-methods/async-grpo/environments/custom.md
+index d54a6fd2..139f036b 100644
+--- a/agent-docs/training-methods/async-grpo/environments/custom.md
++++ b/agent-docs/training-methods/async-grpo/environments/custom.md
+@@ -90,12 +90,13 @@ Pass the registry as `NativeToolUseEnvironment(tool_registry=registry, ...)`.
+ 
+ ## Trainable trajectory shape
+ 
+-The trainer builds one row per assistant turn from the engine's sampled ids ([Training rows](../objective.md#training-rows)). Five rules keep that possible:
++The trainer builds one row per assistant turn from the engine's sampled ids ([Training rows](../objective.md#training-rows)). Six rules keep that possible:
+ 
+ - Let `step()` append the assistant turn. Only it carries the sampled ids, logprobs and reasoning. One hand-appended assistant message sends the whole trajectory to a re-tokenization fallback that trains text the policy never emitted.
+ - Give every advertised tool call a result message. Set `max_tool_calls_per_turn` when the environment executes fewer calls than the model may request.
+ - Return tool output as a message: `Message.tool(content, tool_call_id, name)`, or an `Observation: …` user turn for a text protocol. The loss mask comes from spans, not roles.
+ - Keep `tool_calls` renderable. A trajectory the chat template cannot render, or whose turn spans cannot be located, is dropped as a masked row.
++- Show an image as an `image_url` part with a base64 data URI in a user turn, under `train_on_image_observations` ([Image observations](../objective.md#image-observations)); the trainer fetches no remote URL. Cap the images a prompt keeps with `max_prompt_images` rather than a view of your own.
+ - Rewrite earlier turns only in `observation_view`, and say so. The engine's prompt and the trainer's per-turn render both read it; one that rewrites earlier turns sets `rewrites_history_in_view = True` with it ([Single-row fallback](../objective.md#single-row-fallback)).
+ 
+ To log per-episode diagnostics, override `rollout_metrics(trajectory) -> dict[str, float]` and merge `super().rollout_metrics(trajectory)`; keys log under their full paths (`outcome/*`, `episode/*`). A string stamped under a slice name in `trajectory.info["slices"]` (`{"language": "cpp"}`) splits the `episode/*` keys as `<slice>/<value>/*` ([Logged metrics](../monitoring.md#logged-metrics)).
+diff --git a/agent-docs/training-methods/async-grpo/objective.md b/agent-docs/training-methods/async-grpo/objective.md
+index 35a06d57..42494011 100644
+--- a/agent-docs/training-methods/async-grpo/objective.md
++++ b/agent-docs/training-methods/async-grpo/objective.md
+@@ -27,6 +27,18 @@ A tagged row needs the turn's sampled ids; without them, or on the single-row pa
+ - **Lost completion ids** on any untagged turn drop the whole trajectory to one re-tokenized row, warned once with the remedy. Under an environment whose view rewrites earlier turns (`rewrites_history_in_view`) no one render matches what the engine saw, so the episode is invalidated instead.
+ - **Lost prompt ids** alone re-render that prompt through the serving template, silently. A prefix the template rejects invalidates the episode (on an untrainable turn, only that row).
+ - **A span boundary** the single-row path cannot pin **invalidates the episode** rather than training a guessed span.
++- **An episode showing images** never falls back: lost completion ids invalidate it, and lost prompt ids or a whole-trajectory render fail the step ([Image observations](#image-observations)).
++
++### Image observations
++
++`train_on_image_observations: true` trains on observations that carry OpenAI `image_url` parts (base64 PNG or JPEG data URIs), for a Qwen3-VL, dense Qwen3.5 or Gemma 4 checkpoint. Validated on CPU only: a tiny Qwen3-VL and a tiny Gemma 4 scored and trained through the real row, stack and scoring paths; no GPU run has trained on images yet.
++
++- **Rollout.** The engine reads the parts as they are. Each assistant turn records the ids (SHA-256) of the images its request carried, in prompt order, and the Ray actor stores each image's bytes once per finished trajectory (`Trajectory.images`), so no base64 crosses Ray. The eval runner keeps the data URIs.
++- **Rows.** Each turn's row is the engine's prompt ids, which hold the expanded image placeholders, and its sampled ids. The trainer rebuilds that turn's images with the checkpoint processor's image processor and counts the placeholders: a count the processor does not make fails the step (the engine resized differently, or returned unexpanded ids). The Qwen families resize only an image off their patch grid (32 px, so 640x480 is exact); Gemma 4 resizes every image to its `max_soft_tokens` budget, so the engine and the trainer must read the same preprocessor config.
++- **History.** The environment's `max_prompt_images` keeps the last images of the view and marks the earlier ones in text ([Common knobs](environments/README.md#common-knobs)). The row takes exactly the images its request carried, so the cap holds alike for the engine and the trainer.
++- **Scoring.** The round's rows carry `pixel_values`, the family's grid (`image_grid_thw`, or Gemma 4's `image_position_ids`), `num_images` and `mm_token_type_ids` (through which Gemma 4's image tokens attend each other) through the no-grad pass, the length-ordered deal and TRL's buffer shuffle, and score on the full-logits path ([Image consensus](performance.md#host-work-per-step)). A micro-batch showing no image forwards without the image keys.
++- **Refusals.** At config time beside `train_on_sampled_tokens: false`, `packed_microbatch_tokens`, `routing_replay`, `score_centering_top_k`, `loss_forward_importance_weights` and `isr_engine_reference`; at construction on any other family, a run without the processor, and TP or ETP (each sibling shuffles its own rows, and the leader's in-place re-broadcast cannot resize patch tensors). Off, an episode showing an image fails the step rather than training its placeholders as text.
++- **Cost.** Every turn row re-encodes every image its prompt shows, so a step's vision work grows with turns times images kept; keep `max_prompt_images` small.
+ 
+ The single-row path locates every assistant span inside one full-conversation render, because chat templates are not prefix-monotone (harmony rewrites an archived turn's terminator and drops its reasoning; Qwen3 drops reasoning once a later user message arrives). A boundary is a prefix render verified to be an exact prefix, or the block's own length, measured by re-rendering with the message duplicated. The trained span starts where the engine's generation prompt stops agreeing with the render. No boundary carries across turns, since BPE merges a role header with each turn's first token differently.
+ 
+diff --git a/agent-docs/training-methods/async-grpo/performance.md b/agent-docs/training-methods/async-grpo/performance.md
+index 92638f45..133c3590 100644
+--- a/agent-docs/training-methods/async-grpo/performance.md
++++ b/agent-docs/training-methods/async-grpo/performance.md
+@@ -121,7 +121,7 @@ The loss forward must score exactly once with entropy, and TRL must read the wei
+ The loss and no-grad loops run once per row at `per_device_train_batch_size: 1`, so a host read inside them (a collective included when the host reads its result) recurs 32 or more times per optimizer step, each draining the launch queue the next op was queued behind. A sync only costs the overlap between the host launching ahead and the device still running, so the gain is bounded by the smaller of the loop's launch time and its device time; on EP lanes DeepEP's own host reads inside each layer already drain the stream. [`log_phase_times`](monitoring.md#phase-times) shows where a step goes.
+ 
+ - **Row spans.** The dense path trims each row to its attended span, which takes one device-to-host copy of the mask. The no-grad pass reads the spans of its whole batch once, not once per row chunk, and under routing replay the replay layout and the scorer share that read. The round's build also reads them once and attaches them as `row_spans`, a host table riding TRL's shuffle, split and the length-ordered deal with the other row-aligned keys, so no loss forward copies a mask. The environmental trainer's no-grad capture (`step_batch`) still reads the spans once per call. Every loss forward recomputes its micro-batch's spans on the device and tallies disagreements without a host read; the stash is always on where rows forward densely and no TP or ETP group exists (no knob), and the window's last micro-step reads the tally (one all-reduce and one host read per optimizer step) and raises on every rank if any row read spans built from another mask, naming the stage to rebuild after (`_with_row_spans`). Under TP and ETP each micro-batch is re-broadcast from the group leader, so the table is not attached and each forward reads its own spans (logged once at startup).
+-- **Image consensus.** A composite's scoring forwards agree across ranks whether any batch carries images, since mixed full and chunked paths would deadlock FSDP2. The environmental trainer's batches are text-only, so its scoring skips that all-reduce and host read (a modality input reaching it raises on that rank alone, a code-invariant bug trap); online GRPO and SDPG keep one per scoring forward.
++- **Image consensus.** A composite's scoring forwards agree across ranks whether any batch carries images, since mixed full and chunked paths would deadlock FSDP2. The environmental trainer's batches are text-only unless `train_on_image_observations` is on ([Image observations](objective.md#image-observations)), so by default its scoring skips that all-reduce and host read (a modality input reaching it raises on that rank alone, a code-invariant bug trap); with it on, and in online GRPO and SDPG, every scoring forward takes one, and a round whose rows show any image scores every rank on the full-logits path, at full-vocabulary logits memory.
+ 
+ TRL's loss forward reduces six metrics across the ranks per micro-step (entropy, three clip ratios and two clip extremes), each ending in a host read; Halo leaves that block as TRL has it.
+ 
+diff --git a/halo/configs/grpo_environmental.py b/halo/configs/grpo_environmental.py
+index 438beda8..e15f4751 100644
+--- a/halo/configs/grpo_environmental.py
++++ b/halo/configs/grpo_environmental.py
+@@ -341,6 +341,18 @@ class AsyncRolloutConfig(
+             "requires this field. See agent-docs/training-methods/async-grpo/objective.md#training-rows."
+         },
+     )
++    train_on_image_observations: bool = field(
++        default=False,
++        metadata={
++            "help": "Train on the image parts (OpenAI image_url data URIs) of the environment's observations: each "
++            "per-turn row takes the images its request carried, rebuilt into the model processor's pixel inputs, "
++            "and is scored on the full-logits path. Needs train_on_sampled_tokens and a supported vision family "
++            "(Qwen3-VL, dense Qwen3.5, Gemma 4), off TP and ETP; refused beside packed_microbatch_tokens, "
++            "routing_replay, score_centering_top_k, loss_forward_importance_weights and isr_engine_reference. Off, an "
++            "episode carrying an image raises. See "
++            "agent-docs/training-methods/async-grpo/objective.md#image-observations."
++        },
++    )
+     routing_replay: Literal["none", "recompute", "rollout"] = field(
+         default="none",
+         metadata={
+@@ -611,6 +623,8 @@ class AsyncRolloutConfig(
+                 "weight is ever quantized and the server would hold a different policy than the trainer. Set one of "
+                 "them back to its default."
+             )
++        if self.train_on_image_observations:
++            self._reject_image_row_blockers(owner)
+         # SGLang drops the field silently. The level still steers through the template; this only caps.
+         if self.rollout_backend == SGLANG_BACKEND and self.rollout_max_thinking_tokens is not None:
+             raise ValueError(
+@@ -619,6 +633,44 @@ class AsyncRolloutConfig(
+                 "leaving reasoning uncapped. Steer with the environment's reasoning_effort instead."
+             )
+ 
++    def _reject_image_row_blockers(self, owner: str) -> None:
++        """The paths that score or rebuild a row without its images, each of which would train it image-blind."""
++        blockers = [
++            name
++            for name, on in (
++                (
++                    "train_on_sampled_tokens: false (a re-rendered row expands no image placeholder)",
++                    not self.train_on_sampled_tokens,
++                ),
++                (
++                    "packed_microbatch_tokens (a packed bin carries no pixel inputs)",
++                    self.packed_microbatch_tokens is not None,
++                ),
++                (
++                    f"routing_replay: {self.routing_replay} (its per-micro-batch scoring carries no pixel inputs)",
++                    self.routing_replay != "none",
++                ),
++                (
++                    "score_centering_top_k (the chunked scorer it needs takes no pixel inputs)",
++                    self.score_centering_top_k is not None,
++                ),
++                (
++                    "loss_forward_importance_weights (unverified beside pixel inputs)",
++                    self.loss_forward_importance_weights,
++                ),
++                (
++                    "isr_engine_reference (the engine re-score sends token ids without the images)",
++                    self.isr_engine_reference,
++                ),
++            )
++            if on
++        ]
++        if blockers:
++            raise ValueError(
++                f"{owner}: train_on_image_observations: true is refused beside {'; '.join(blockers)}. Unset them, "
++                "or set train_on_image_observations: false for a text environment."
++            )
++
+     def _validate_rollout_servers(self, owner: str) -> None:
+         """The pool reads an entry by key: a misspelled ``group_port`` takes ``rollout_group_port + index`` instead, and
+         a URL beside the list is never dialed."""
+diff --git a/halo/environments/environment_base.py b/halo/environments/environment_base.py
+index f74e5c8e..fbe64832 100644
+--- a/halo/environments/environment_base.py
++++ b/halo/environments/environment_base.py
+@@ -19,6 +19,7 @@ from halo.environments.episodes.episode_keys import (
+     SANDBOX_FAULT_KEY,
+ )
+ from halo.environments.episodes.episode_scoring import REWARD_PENDING_KEY, EpisodeGrade, EpisodeScoringMixin
++from halo.environments.episodes.image_parts import keep_last_images
+ from halo.environments.episodes.messages import EnvStep, Message, StepOutcome, Trajectory, engine_view
+ from halo.environments.episodes.reasoning_effort import REASONING_BUDGET_KEY, REASONING_PRICE_KEY, EffortProfilesMixin
+ from halo.environments.episodes.turn_recovery import (
+@@ -58,6 +59,9 @@ class EnvironmentBase(ToolCallAccountingMixin, TurnRecoveryMixin, EffortProfiles
+     # only per-turn training rows render what the engine saw.
+     rewrites_history_in_view: bool = False
+ 
++    # The image parts the view keeps, the last ones; ``None`` keeps every one.
++    max_prompt_images: int | None = None
++
+     def __init__(
+         self,
+         max_turns: int | None = None,
+@@ -71,12 +75,14 @@ class EnvironmentBase(ToolCallAccountingMixin, TurnRecoveryMixin, EffortProfiles
+         tool_error_penalty: float | None = None,
+         tool_reward_cap: float | None = None,
+         reward_terms: Sequence[RewardTerm | Mapping[str, Any]] | None = None,
++        max_prompt_images: int | None = None,
+         **kwargs,
+     ):
+         """Every knob is a YAML ``environment_kwargs`` key. ``max_length_cutoff_recoveries``: unproductive turns an
+         episode may recover from (``None`` = all in budget). ``reasoning_effort``: ``low``/``medium``/``high``,
+         ``"random"`` (one draw per episode) or ``None``. ``carry_reasoning``: send the last assistant turn's reasoning
+-        back to the engine. ``reward_terms``: ``None`` is the env's own grade at weight 1.
++        back to the engine. ``reward_terms``: ``None`` is the env's own grade at weight 1. ``max_prompt_images``: the
++        view keeps only the last that many image parts (``None`` = all), which rewrites earlier turns.
+ 
+         Any other keyword raises: the registry forwards the whole ``env_config``, so an unbound key is a typo or a knob
+         of another ``env_type``.
+@@ -96,6 +102,10 @@ class EnvironmentBase(ToolCallAccountingMixin, TurnRecoveryMixin, EffortProfiles
+         self._init_tool_pricing(tool_success_reward, tool_error_penalty, tool_reward_cap)
+         self._init_effort_profiles(reasoning_effort, reasoning_effort_profiles)
+         self._init_rewards(reward_terms)
++        require_int(type(self).__name__, ge=1, **present(max_prompt_images=max_prompt_images))
++        self.max_prompt_images = max_prompt_images
++        if max_prompt_images is not None:
++            self.rewrites_history_in_view = True
+         if kwargs:
+             raise TypeError(
+                 f"{type(self).__name__} got unexpected environment option(s) {sorted(kwargs)}. Every "
+@@ -189,7 +199,8 @@ class EnvironmentBase(ToolCallAccountingMixin, TurnRecoveryMixin, EffortProfiles
+ 
+     def observation_view(self, messages: Sequence[Message]) -> list[Message]:
+         """What the engine reads for the turn after ``messages``; the trainer's per-turn re-render reads the same."""
+-        return engine_view(messages, self.carry_reasoning)
++        view = engine_view(messages, self.carry_reasoning)
++        return view if self.max_prompt_images is None else keep_last_images(view, self.max_prompt_images)
+ 
+     def rollout_metrics(self, trajectory: Trajectory) -> dict[str, float]:
+         """Per-episode metrics the trainer means, by full path: ``outcome/*`` (added by task envs), ``episode/*``,
+@@ -311,6 +322,7 @@ class EnvironmentBase(ToolCallAccountingMixin, TurnRecoveryMixin, EffortProfiles
+                 routing_mask=ctx.get("routing_mask"),
+                 routing_prompt_tokens=ctx.get("routing_prompt_tokens"),
+                 prompt_token_ids=ctx.get("prompt_token_ids"),
++                prompt_image_ids=ctx.get("prompt_image_ids"),
+                 thinking_cap=ctx.get("thinking_cap"),
+                 reasoning_tokens=ctx.get("reasoning_tokens"),
+                 # An engine abort is a cut turn too: the fragment must never train as a natural stop.
+diff --git a/halo/environments/episodes/image_parts.py b/halo/environments/episodes/image_parts.py
+new file mode 100644
+index 00000000..2f06aad6
+--- /dev/null
++++ b/halo/environments/episodes/image_parts.py
+@@ -0,0 +1,117 @@
++"""An episode's image observations: the OpenAI ``image_url`` parts an environment puts in a user turn, the ids a rollout
++records for the images each request carried, the compact form a finished trajectory crosses Ray in (each image's
++bytes once, its parts pointing at them) and the cap on the images a view keeps."""
++
++import base64
++import hashlib
++from collections.abc import Sequence
++from dataclasses import replace
++from typing import Any
++
++from halo.environments.episodes.messages import Message, Trajectory
++
++IMAGE_URL_PART_TYPE = "image_url"
++# A compacted part's url: the scheme and the id of the image's bytes in ``Trajectory.images``.
++COMPACT_IMAGE_SCHEME = "halo-image:"
++# What an image a view drops leaves in its place, so the turn still reads as having shown one.
++DROPPED_IMAGE_TEXT = "(an earlier image, no longer shown)"
++
++
++def _is_image_part(part: Any) -> bool:
++    return isinstance(part, dict) and part.get("type") == IMAGE_URL_PART_TYPE
++
++
++def _part_url(part: dict[str, Any]) -> str:
++    """The OpenAI form nests the url (``{"image_url": {"url": ...}}``); a bare string is accepted as vLLM does."""
++    source = part.get(IMAGE_URL_PART_TYPE)
++    url = source.get("url") if isinstance(source, dict) else source
++    if not isinstance(url, str) or not url:
++        raise ValueError(f"an image_url part carries no url: {sorted(part)}")
++    return url
++
++
++def image_id(url: str) -> str:
++    """A compacted part's own id, else the SHA-256 of the url, which for a data URI is the id of its bytes."""
++    if url.startswith(COMPACT_IMAGE_SCHEME):
++        return url.removeprefix(COMPACT_IMAGE_SCHEME)
++    return hashlib.sha256(url.encode()).hexdigest()
++
++
++def content_image_ids(content: Any) -> list[str]:
++    """The ids of a message content's image parts, in order; text content has none."""
++    if not isinstance(content, list):
++        return []
++    return [image_id(_part_url(part)) for part in content if _is_image_part(part)]
++
++
++def request_image_ids(messages: Sequence[dict[str, Any]]) -> tuple[str, ...]:
++    """The ids of the images a chat request carries, in the order its render places their placeholders."""
++    return tuple(i for message in messages for i in content_image_ids(message.get("content")))
++
++
++def logged_content(content: Any) -> Any:
++    """A parts list as its text, each image as ``[image <id prefix>]``; any other content as is."""
++    if not isinstance(content, list):
++        return content
++    return "".join(
++        f"[image {image_id(_part_url(part))[:12]}]" if _is_image_part(part) else str(part.get("text", ""))
++        for part in content
++        if isinstance(part, dict)
++    )
++
++
++def carries_images(trajectory: Trajectory | None) -> bool:
++    if trajectory is None:
++        return False
++    return bool(trajectory.images) or any(content_image_ids(m.content) for m in trajectory.messages)
++
++
++def _decoded_data_uri(url: str) -> bytes:
++    header, sep, payload = url.partition(",")
++    if not (sep and header.startswith("data:image/") and header.endswith(";base64")):
++        raise ValueError(
++            f"an image observation's url is {url[:48]!r}..., not a base64 data URI (data:image/<format>;base64,...): "
++            "the trainer fetches nothing, so it could not read the pixels the engine was sent"
++        )
++    return base64.b64decode(payload, validate=True)
++
++
++def compact_trajectory_images(trajectory: Trajectory) -> None:
++    """Moves each image's bytes into ``trajectory.images`` once, by id, and points its parts there, so the record holds
++    no base64 and no image twice. In place, on a finished episode only: the engine reads the original urls."""
++    for message in trajectory.messages:
++        if not isinstance(message.content, list) or not any(_is_image_part(p) for p in message.content):
++            continue
++        parts = []
++        for part in message.content:
++            if not _is_image_part(part) or _part_url(part).startswith(COMPACT_IMAGE_SCHEME):
++                parts.append(part)
++                continue
++            url = _part_url(part)
++            key = image_id(url)
++            if key not in trajectory.images:
++                trajectory.images[key] = _decoded_data_uri(url)
++            parts.append({"type": IMAGE_URL_PART_TYPE, IMAGE_URL_PART_TYPE: {"url": COMPACT_IMAGE_SCHEME + key}})
++        message.content = parts
++
++
++def keep_last_images(messages: Sequence[Message], keep: int) -> list[Message]:
++    """The messages with only their last ``keep`` image parts, every earlier one replaced by
++    :data:`DROPPED_IMAGE_TEXT`; a message that loses none is passed through as is."""
++    remaining = sum(len(content_image_ids(m.content)) for m in messages)
++    view = []
++    for message in messages:
++        shown = len(content_image_ids(message.content))
++        drop = min(max(remaining - keep, 0), shown)
++        remaining -= shown
++        if not drop:
++            view.append(message)
++            continue
++        content = []
++        for part in message.content:
++            if _is_image_part(part) and drop:
++                drop -= 1
++                part = {"type": "text", "text": DROPPED_IMAGE_TEXT}
++            content.append(part)
++        view.append(replace(message, content=content))
++    return view
+diff --git a/halo/environments/episodes/messages.py b/halo/environments/episodes/messages.py
+index aa1997e5..4ba197c4 100644
+--- a/halo/environments/episodes/messages.py
++++ b/halo/environments/episodes/messages.py
+@@ -69,6 +69,8 @@ class Message:
+     routing_mask: str | None = None
+     routing_prompt_tokens: int | None = None
+     prompt_token_ids: list[int] | None = None
++    # The ids of the images the turn's request carried, in prompt order (``image_parts.request_image_ids``).
++    prompt_image_ids: tuple[str, ...] | None = None
+     thinking_cap: int | None = None
+     reasoning_tokens: int | None = None
+     # The turn flags behind ``untrainable``: cut by the engine, every call refused or unknown, ended on nothing.
+@@ -157,6 +159,8 @@ class Trajectory:
+     # The level the rollout stamps, so a re-render states what the model ran under and the reasoning terms read the
+     # level's budget and price.
+     reasoning_effort: str | None = None
++    # Each image observation's bytes once, by id, after ``compact_trajectory_images``; empty for a text episode.
++    images: dict[str, bytes] = field(default_factory=dict)
+ 
+     _assistant_count: int = field(default=0, repr=False)
+ 
+diff --git a/halo/environments/rollouts/episode_loop.py b/halo/environments/rollouts/episode_loop.py
+index 46c554f0..ea6828a8 100644
+--- a/halo/environments/rollouts/episode_loop.py
++++ b/halo/environments/rollouts/episode_loop.py
+@@ -14,6 +14,7 @@ import backoff
+ from halo.environments.environment_base import AsyncEnvironmentBase, EnvironmentBase
+ from halo.environments.episodes.candidate_logprobs import CandidateLogprobs
+ from halo.environments.episodes.episode_keys import EPISODE_ERROR_KEY, LAST_TURN_KEY
++from halo.environments.episodes.image_parts import request_image_ids
+ from halo.environments.episodes.messages import EnvStep, Trajectory
+ from halo.environments.episodes.reasoning_effort import EpisodeEffort
+ from halo.environments.rollout_config import RolloutConfig
+@@ -33,6 +34,7 @@ _TURN_STAMPS = (
+     "token_logprobs",
+     "candidates",
+     "prompt_token_ids",
++    "prompt_image_ids",
+     "routing_mask",
+     "routing_prompt_tokens",
+     "thinking_cap",
+@@ -186,9 +188,10 @@ def step_context_from_generation(
+     thinking_cap: int | None = None,
+     reasoning_end_token_id: int | None = None,
+     last_turn: bool = False,
++    prompt_image_ids: tuple[str, ...] = (),
+ ) -> dict[str, Any]:
+     """The context an ``env.step`` receives, stamped from one turn's generation; ``last_turn`` when the output budget
+-    affords no further turn."""
++    affords no further turn, ``prompt_image_ids`` the images its request carried."""
+     step_ctx = {key: value for key, value in (context or {}).items() if key not in _TURN_STAMPS}
+     step_ctx["finish_reason"] = gen.finish_reason
+     if last_turn:
+@@ -216,6 +219,8 @@ def step_context_from_generation(
+         step_ctx["routing_prompt_tokens"] = gen.routing_prompt_tokens
+     if captured and gen.prompt_token_ids:
+         step_ctx["prompt_token_ids"] = gen.prompt_token_ids
++    if prompt_image_ids:
++        step_ctx["prompt_image_ids"] = prompt_image_ids
+     if thinking_cap is not None:
+         step_ctx["thinking_cap"] = thinking_cap
+     reasoning_tokens = sampled_reasoning_tokens(gen.token_ids, reasoning_end_token_id)
+@@ -318,6 +323,7 @@ async def play_episode(
+                 thinking_cap=effort.thinking_cap,
+                 reasoning_end_token_id=rollout.reasoning_end_token_id,
+                 last_turn=effort.turn_caps(generated) is None,
++                prompt_image_ids=request_image_ids(step.observation),
+             )
+             step = (await episode.step([eid], [gen.text], [step_ctx]))[0]
+         trajectory = step.trajectory
+diff --git a/halo/environments/rollouts/ray_actors.py b/halo/environments/rollouts/ray_actors.py
+index cddadded..d377a681 100644
+--- a/halo/environments/rollouts/ray_actors.py
++++ b/halo/environments/rollouts/ray_actors.py
+@@ -22,6 +22,7 @@ from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
+ 
+ from halo.environments.environment_base import EnvironmentBase
+ from halo.environments.episodes.episode_keys import CONTEXT_OVERFLOW_KEY
++from halo.environments.episodes.image_parts import compact_trajectory_images
+ from halo.environments.episodes.reasoning_effort import EpisodeEffort, bind_episode_effort
+ from halo.environments.registry import EnvironmentSpec, RegisteredEnvironment, build_environment, resolve_environment
+ from halo.environments.rollout_config import RolloutConfig
+@@ -310,6 +311,8 @@ class EnvironmentActor:
+         )
+         traj = played.trajectory
+         episode_metrics = env.rollout_metrics(traj)
++        # Each image once, as bytes: the record crosses Ray, the TP broadcast and the prefetch queue per episode.
++        compact_trajectory_images(traj)
+         episode_metrics["episode/context_overflow"] = float(played.lost_turn is not None)
+         if played.lost_turn is not None:
+             traj.info[CONTEXT_OVERFLOW_KEY] = True
+diff --git a/halo/trainers/grpo/environmental/rollout_metrics.py b/halo/trainers/grpo/environmental/rollout_metrics.py
+index 2875e6c4..537d1d80 100644
+--- a/halo/trainers/grpo/environmental/rollout_metrics.py
++++ b/halo/trainers/grpo/environmental/rollout_metrics.py
+@@ -13,6 +13,7 @@ from halo.environments.episodes.episode_keys import (
+     REWARD_DETAILS_KEY,
+     SOLVE_RATE_KEY,
+ )
++from halo.environments.episodes.image_parts import logged_content
+ from halo.environments.episodes.messages import Trajectory
+ from halo.environments.rollouts.episode_loop import RolloutResult
+ from halo.rewards.samples import CUT_CALL_NOTE
+@@ -94,7 +95,7 @@ class RolloutMetricsMixin:
+         for m in trajectory.messages:
+             if m.role == "system":
+                 continue
+-            seg = f"[{m.role}] {m.content or ''}".rstrip()
++            seg = f"[{m.role}] {logged_content(m.content) or ''}".rstrip()
+             if m.thinking:
+                 seg += f"\n  <reasoning> {m.thinking}"
+             calls = [(tc, "") for tc in m.tool_calls or []] + [
+diff --git a/halo/trainers/grpo/environmental/step_batch.py b/halo/trainers/grpo/environmental/step_batch.py
+index be5a68f1..e3400fdd 100644
+--- a/halo/trainers/grpo/environmental/step_batch.py
++++ b/halo/trainers/grpo/environmental/step_batch.py
+@@ -21,6 +21,7 @@ from halo.runtime.ranks import is_global_main_process
+ from halo.trainers.grpo.environmental.rollout_metrics import group_solve_counts
+ from halo.trainers.grpo.environmental.rollout_routing import RolloutRouting, RowsReplay
+ from halo.trainers.grpo.environmental.trajectory_tokenize import TurnRow, single_trajectory_row
++from halo.trainers.grpo.environmental.turn_images import select_image_rows, stack_turn_images
+ from halo.trainers.grpo.logprob_scoring import dense_row_spans
+ from halo.trainers.grpo.objective.advantages import (
+     degenerate_group_mask,
+@@ -98,6 +99,8 @@ class StepRows:
+     logits_to_keep: int
+     topk_ids: torch.Tensor | None = None
+     topk_logps: torch.Tensor | None = None
++    # The rows' images as TRL's loss forward reads them (``stack_turn_images``); ``None`` when no row shows one.
++    images: dict | None = None
+ 
+ 
+ @dataclasses.dataclass(frozen=True)
+@@ -138,7 +141,9 @@ class BatchBuildFence(DeferredRankFailure):
+ 
+ 
+ def _row_on_device(row: TurnRow, device: torch.device) -> TurnRow:
+-    """``row`` on ``device``, its loss mask as bool: the ``[rows, max_len]`` sink every mask stage reads."""
++    """``row`` on ``device``, its loss mask as bool: the ``[rows, max_len]`` sink every mask stage reads. Its images stay
++    on the host: each turn row repeats its trajectory's image history, and ``select_image_rows`` moves a scoring chunk's
++    own patches."""
+     return row._replace(
+         prompt_ids=row.prompt_ids.to(device),
+         completion_ids=row.completion_ids.to(device),
+@@ -261,6 +266,8 @@ class StepBatchMixin:
+             # Row-first, so TRL's shuffle and slice and the packed slot view move them with the completion positions.
+             result[TOPK_IDS_KEY], result[TOPK_LOGPS_KEY] = step.topk_ids, step.topk_logps
+             result[IS_SAMPLING_LOGPS_KEY] = step.sampling_logps
++        if step.images is not None:
++            result.update(step.images)
+         if scores.captured_routing is not None:
+             rollout_routing = self._rollout_routing = scores.captured_routing
+         if rollout_routing is not None:
+@@ -348,6 +355,10 @@ class StepBatchMixin:
+         topk_ids = topk_logps = None
+         if k is not None:
+             topk_ids, topk_logps = _stack_candidates(rows, completion_ids.size(1), k, device)
++        prompt_completion_ids = torch.cat([prompt_ids, completion_ids], dim=1)
++        images = None
++        if any(row.images is not None for row in rows):
++            images = stack_turn_images([row.images for row in rows], prompt_completion_ids, self._image_rows)
+         return StepRows(
+             prompt_ids=prompt_ids,
+             completion_ids=completion_ids,
+@@ -357,11 +368,12 @@ class StepBatchMixin:
+             sampling_logps=sampling_logps,
+             has_sampling=has_sampling,
+             negative_only=torch.tensor([row.negative_only for row in rows], device=device, dtype=torch.bool),
+-            prompt_completion_ids=torch.cat([prompt_ids, completion_ids], dim=1),
++            prompt_completion_ids=prompt_completion_ids,
+             attention_mask=torch.cat([prompt_mask, completion_mask], dim=1),
+             logits_to_keep=completion_ids.size(1),
+             topk_ids=topk_ids,
+             topk_logps=topk_logps,
++            images=images,
+         )
+ 
+     def _score_step(
+@@ -391,6 +403,7 @@ class StepBatchMixin:
+                 mode,
+                 order,
+                 plan,
++                images=step.images,
+             )
+         ratio, logps_diff, corrected_mask, traj_row_ids = self._apply_is_correction(
+             recompute_logps, step, rows, engine_logps, fused=fused
+@@ -400,7 +413,7 @@ class StepBatchMixin:
+             ratio, forced_zero = self._zero_forced_closes(ratio, step)
+         with self._phase_timers.span(Phase.NO_GRAD_REF):
+             ref_logps = self._compute_ref_logps(
+-                step.prompt_completion_ids, step.attention_mask, step.logits_to_keep, order, plan
++                step.prompt_completion_ids, step.attention_mask, step.logits_to_keep, order, plan, images=step.images
+             )
+         kl_clamped = None
+         if ref_logps is not None and recompute_logps is not None:
+@@ -430,6 +443,7 @@ class StepBatchMixin:
+         mode: str,
+         order: torch.Tensor | None = None,
+         plan: MicrobatchPlan | None = None,
++        images: dict | None = None,
+     ) -> tuple[torch.Tensor | None, RolloutRouting | None]:
+         """The log-probs in batch order and, under R2, the ragged routing the pass captured. Under R3 each scoring call
+         replays the engine's routing of its own rows. The gate is config- and mode-derived, so the forward and its EP
+@@ -466,7 +480,9 @@ class StepBatchMixin:
+                     if self._routing_injector is not None and mode == "train" and not self._rollout_routing_replay
+                     else None
+                 )
+-                recompute_logps = self._scored_rows(self.model, ids, mask, logits_to_keep, order, plan, replay)
++                recompute_logps = self._scored_rows(
++                    self.model, ids, mask, logits_to_keep, order, plan, replay, images=images
++                )
+             if captured:
+                 captured_routing = captured[0]
+         return recompute_logps, captured_routing
+@@ -478,13 +494,16 @@ class StepBatchMixin:
+         logits_to_keep: int,
+         order: torch.Tensor | None = None,
+         plan: MicrobatchPlan | None = None,
++        images: dict | None = None,
+     ) -> torch.Tensor | None:
+         if self.beta == 0.0:
+             return None
+         if order is not None:
+             prompt_completion_ids, attention_mask = prompt_completion_ids[order], attention_mask[order]
+         with self._reference_policy() as model:
+-            return self._scored_rows(model, prompt_completion_ids, attention_mask, logits_to_keep, order, plan)
++            return self._scored_rows(
++                model, prompt_completion_ids, attention_mask, logits_to_keep, order, plan, images=images
++            )
+ 
+     def _scored_rows(
+         self,
+@@ -495,13 +514,22 @@ class StepBatchMixin:
+         order: torch.Tensor | None,
+         plan: MicrobatchPlan | None = None,
+         replay: RowsReplay | None = None,
++        images: dict | None = None,
+     ) -> torch.Tensor:
+         """``model``'s per-token log-probs of rows already taken in ``order``, put back in batch order. Under a ``plan``
+         one scoring call per bin runs, an empty bin an inert row, and the rows no bin holds score 0. Under a ``replay``
+-        the calls are one micro-batch of rows each, so the padded routing a call arms is never wider than that."""
++        the calls are one micro-batch of rows each, so the padded routing a call arms is never wider than that.
++        ``images`` (batch order) go to the one whole-batch call, the only one that carries them."""
++        if images is not None and (plan is not None or replay is not None):
++            raise RuntimeError(
++                "image rows reached a packed or replayed scoring pass, which forwards no pixel inputs; "
++                "train_on_image_observations refuses packed_microbatch_tokens and routing_replay"
++            )
+         if plan is None and replay is None:
++            if images is not None:
++                images = select_image_rows(images, range(input_ids.size(0)) if order is None else order.tolist())
+             logps, _, _ = self._get_per_token_logps_and_entropies(
+-                model, input_ids, attention_mask, logits_to_keep, compute_entropy=False
++                model, input_ids, attention_mask, logits_to_keep, compute_entropy=False, **(images or {})
+             )
+             return logps if order is None else logps[torch.argsort(order)]
+         bin_context = None if replay is None else functools.partial(self._replaying_forwards, replay)
+diff --git a/halo/trainers/grpo/environmental/trainer.py b/halo/trainers/grpo/environmental/trainer.py
+index 5a64e6e5..b8e7b7c7 100644
+--- a/halo/trainers/grpo/environmental/trainer.py
++++ b/halo/trainers/grpo/environmental/trainer.py
+@@ -46,6 +46,11 @@ from halo.trainers.grpo.environmental.row_order import LengthOrderedRowsMixin
+ from halo.trainers.grpo.environmental.step_batch import BatchBuildFence, StepBatchMixin
+ from halo.trainers.grpo.environmental.tool_call_watch import ToolCallParserWatch, build_tool_call_watch
+ from halo.trainers.grpo.environmental.trajectory_tokenize import TrajectoryTokenizeMixin
++from halo.trainers.grpo.environmental.turn_images import (
++    TurnImageScoringMixin,
++    reject_image_rows_under_tensor_parallel,
++    resolve_image_row_family,
++)
+ from halo.trainers.grpo.grpo_rules import (
+     reject_conflicting_maxrl,
+     reject_inert_std_floor,
+@@ -97,14 +102,16 @@ class DistributedAsyncEnvironmentalGRPOTrainer(
+     PhaseTimedMixin,
+     ProtectedTokenEntropyMixin,
+     ChunkedGRPOLogprobsMixin,
++    TurnImageScoringMixin,
+     RowSpanStashMixin,
+     DecoupledCompletionsLogMixin,
+     DistributedTrainerMixin,
+     GRPOTrainer,
+ ):
+-    """Its environment is given as ``environment_config`` or ``environment_cls`` + ``environment_kwargs``."""
++    """Its environment is given as ``environment_config`` or ``environment_cls`` + ``environment_kwargs``, and under
++    ``train_on_image_observations`` the checkpoint's ``image_processor``."""
+ 
+-    # The batches are built text-only: the build assembles a fixed set of text tensors.
++    # Text-only unless ``train_on_image_observations`` sets it per instance: only then does a batch carry images.
+     _SCORED_BATCHES_CARRY_IMAGES = False
+ 
+     PP_REFUSAL = (
+@@ -120,6 +127,7 @@ class DistributedAsyncEnvironmentalGRPOTrainer(
+ 
+     def __init__(self, *args, **kwargs):
+         self.async_config = kwargs.pop("async_config", None) or AsyncRolloutConfig()
++        image_processor = kwargs.pop("image_processor", None)
+         self._use_chunked_grpo_logprobs = self.async_config.use_chunked_grpo_logprobs
+         self._log_phase_times = self.async_config.log_phase_times
+         _, kwargs = self._begin_on_policy_init(args, kwargs)
+@@ -141,6 +149,10 @@ class DistributedAsyncEnvironmentalGRPOTrainer(
+         # TRL exposes no self.{pad,eos}_token_id, and a VLM processing_class nests the real tokenizer;
+         # TRL's __init__ has already set a missing pad token to eos on it.
+         self._tokenizer = resolve_tokenizer(self.processing_class)
++        if self.async_config.train_on_image_observations:
++            reject_image_rows_under_tensor_parallel(self.parallelism_config)
++            self._image_rows = resolve_image_row_family(self.model, image_processor)
++            self._SCORED_BATCHES_CARRY_IMAGES = True
+         self.pad_token_id = self._tokenizer.pad_token_id
+         self.eos_token_id = self._tokenizer.eos_token_id
+         self._batch_errors = BatchBuildFence()
+diff --git a/halo/trainers/grpo/environmental/trajectory_tokenize.py b/halo/trainers/grpo/environmental/trajectory_tokenize.py
+index 89215719..b1524f1b 100644
+--- a/halo/trainers/grpo/environmental/trajectory_tokenize.py
++++ b/halo/trainers/grpo/environmental/trajectory_tokenize.py
+@@ -15,6 +15,7 @@ from halo.environments.episodes.episode_keys import (
+     EPISODE_INVALID_KEY,
+     EPISODE_INVALID_REASON_KEY,
+ )
++from halo.environments.episodes.image_parts import carries_images
+ from halo.environments.registry import build_environment
+ from halo.environments.rollout_config import VLLM_BACKEND
+ from halo.environments.rollouts.episode_loop import RolloutResult
+@@ -25,6 +26,7 @@ from halo.models.introspection.context_window import (
+     resolve_model_context_window,
+ )
+ from halo.trainers.grpo.environmental.trajectory_spans import TemplateSpanError, locate_assistant_spans
++from halo.trainers.grpo.environmental.turn_images import ImageRowFamily, TurnImages, build_turn_images
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -48,6 +50,7 @@ class TurnRow(NamedTuple):
+     turn_routing: TurnRouting | None
+     negative_only: bool = False
+     candidates: CandidateLogprobs | None = None
++    images: TurnImages | None = None
+ 
+ 
+ def single_trajectory_row(tokenized: tuple[torch.Tensor, torch.Tensor, torch.Tensor]) -> list[TurnRow]:
+@@ -66,6 +69,9 @@ def rollout_template_kwargs(rollout_kwargs: dict, reasoning_effort: str | None)
+ class TrajectoryTokenizeMixin:
+     """A fatal row failure is recorded on the ``_batch_errors`` fence, never raised on one rank."""
+ 
++    # Set under ``train_on_image_observations``: the vision family that rebuilds a turn's pixel inputs.
++    _image_rows: ImageRowFamily | None = None
++
+     @cached_property
+     def _rollout_env(self):
+         """A throwaway instance, which the trainer's renders read the engine's context off (tool schema, carried
+@@ -114,6 +120,12 @@ class TrajectoryTokenizeMixin:
+ 
+     def _tokenize_step_rows(self, rollout_results: list[RolloutResult]) -> list[list[TurnRow]]:
+         self._rows_over_cap = 0
++        if self._image_rows is None and any(carries_images(result.trajectory) for result in rollout_results):
++            self._batch_errors.record(
++                "an episode's observations carry image parts, and train_on_image_observations is false, so its rows "
++                "would train with the image placeholders as text and no pixels. Set train_on_image_observations: true "
++                "on a supported vision family, or keep the environment's observations text."
++            )
+         per_trajectory = [
+             self._tokenize_trajectory_turns(result)
+             if self.async_config.train_on_sampled_tokens
+@@ -145,6 +157,7 @@ class TrajectoryTokenizeMixin:
+         if not traj or not any(m.role == "assistant" for m in traj.messages):
+             return single_trajectory_row(self._tokenize_trajectory(result))
+         messages = traj.messages
++        with_images = carries_images(traj)
+         # One always-trained turn without captured ids falls the whole trajectory back rather than silently
+         # dropping it (an empty capture is a zero-token turn, not a missing one), unless the view rewrites earlier
+         # turns, where no whole-trajectory render is what the engine saw.
+@@ -155,6 +168,13 @@ class TrajectoryTokenizeMixin:
+                 else "SGLang needs no server flag for this — the ids are requested per call, so a "
+                 "rollout that returned none usually means the engine errored or was killed mid-turn."
+             )
++            if with_images:
++                self._invalidate_unrenderable_episode(
++                    result,
++                    "a turn came back without sampled token ids, and the episode shows images, which a re-render of "
++                    f"the whole trajectory would train as text placeholders. {remedy}",
++                )
++                return single_trajectory_row(self._masked_trajectory_tensors())
+             if self._rollout_env.rewrites_history_in_view:
+                 self._invalidate_unrenderable_episode(
+                     result,
+@@ -174,6 +194,7 @@ class TrajectoryTokenizeMixin:
+ 
+         template_kwargs = self._template_kwargs(traj)
+         rows: list[TurnRow] = []
++        encoded: dict[str, TurnImages] = {}
+         for idx, m in enumerate(messages):
+             # A zero-token turn has nothing to train: its render would weight scaffolding the engine never emitted.
+             if m.role != "assistant" or not m.token_ids:
+@@ -181,6 +202,13 @@ class TrajectoryTokenizeMixin:
+             # Engine prompt ids first: a client re-render drifts on effort steering, tool schemas and channels.
+             if m.prompt_token_ids:
+                 prompt_ids = list(m.prompt_token_ids)
++            elif with_images:
++                self._batch_errors.record(
++                    "train_on_image_observations: a turn of an image episode came back without the engine's prompt "
++                    "token ids, and only those hold its expanded image placeholders. Serve on vLLM, which returns them "
++                    "with return_token_ids."
++                )
++                return single_trajectory_row(self._masked_trajectory_tensors())
+             else:
+                 # A template that rejects this prefix fails on one rank only: the episode is dropped, never raised.
+                 try:
+@@ -204,7 +232,22 @@ class TrajectoryTokenizeMixin:
+                 len(m.token_ids),
+                 "a template re-render drift",
+             ):
+-                rows.append(self._sampled_turn_row(m, prompt_ids))
++                row = self._sampled_turn_row(m, prompt_ids)
++                if self._image_rows is not None:
++                    if self._image_rows.image_token_id in m.token_ids:
++                        self._invalidate_unrenderable_episode(
++                            result,
++                            "a turn sampled an image placeholder token, which no image stands behind in a forward",
++                        )
++                        return single_trajectory_row(self._masked_trajectory_tensors())
++                    # Any decode failure too (PIL raises OSError on corrupt bytes): one rank must not raise alone.
++                    try:
++                        images = build_turn_images(self._image_rows, traj, m, prompt_ids, encoded)
++                    except Exception as e:
++                        self._batch_errors.record(f"train_on_image_observations: {type(e).__name__}: {e}")
++                        return single_trajectory_row(self._masked_trajectory_tensors())
++                    row = row._replace(images=images)
++                rows.append(row)
+         return rows or single_trajectory_row(self._masked_trajectory_tensors())
+ 
+     def _sampled_turn_row(self, message, prompt_ids: list[int]) -> TurnRow:
+@@ -240,6 +283,14 @@ class TrajectoryTokenizeMixin:
+         first_assistant_idx = next((i for i, m in enumerate(messages) if m.role == "assistant"), None)
+         if first_assistant_idx is None:
+             return self._masked_trajectory_tensors()
++        if carries_images(result.trajectory):
++            # A text render expands no image placeholder, so its row would train image-blind.
++            self._batch_errors.record(
++                "an episode showing images reached the whole-trajectory re-render, which trains it without its "
++                "pixels; image episodes train only as per-turn rows (train_on_sampled_tokens with "
++                "train_on_image_observations)."
++            )
++            return self._masked_trajectory_tensors()
+         template_kwargs = self._template_kwargs(result.trajectory)
+ 
+         def _render(msgs: Sequence, add_generation_prompt: bool, include_thinking: bool) -> list[int]:
+diff --git a/halo/trainers/grpo/environmental/turn_images.py b/halo/trainers/grpo/environmental/turn_images.py
+new file mode 100644
+index 00000000..34a61488
+--- /dev/null
++++ b/halo/trainers/grpo/environmental/turn_images.py
+@@ -0,0 +1,212 @@
++"""The pixel inputs of environmental GRPO's per-turn rows under ``train_on_image_observations``: each vision family's
++processor call and placeholder count, a turn's images rebuilt from its trajectory, the round's stacked image tensors
++and their per-row selection, which every scoring forward takes beside its rows."""
++
++from collections.abc import Callable, Sequence
++from dataclasses import dataclass
++from typing import Any, NamedTuple
++
++import torch
++from trl.trainer.utils import split_pixel_values_by_grid, unsplit_pixel_values_by_grid
++
++from halo.data.vlm_render import decode_image
++from halo.environments.episodes.messages import Message, Trajectory
++from halo.models.introspection.unwrapping import base_transformers_model
++from halo.trainers.grpo.rounds.row_order import permute_rows
++
++# The batch keys a stacked round's images ride under, as TRL's GRPO loss forward reads them.
++PIXEL_VALUES_KEY = "pixel_values"
++IMAGE_GRID_KEY = "image_grid_thw"
++IMAGE_POSITIONS_KEY = "image_position_ids"
++# Each family's per-image layout beside its pixels: Qwen's (t, h, w) patch grid, or Gemma 4's per-patch positions.
++GRID_KEYS = (IMAGE_GRID_KEY, IMAGE_POSITIONS_KEY)
++NUM_IMAGES_KEY = "num_images"
++TOKEN_TYPES_KEY = "mm_token_type_ids"
++# The per-token type a placeholder takes in ``mm_token_type_ids`` (text 0, image 1, video 2).
++IMAGE_TOKEN_TYPE = 1
++# The full-logits scorer's own knobs, passed through untouched.
++_SCORER_KNOBS = frozenset({"compute_entropy", "compute_aux_loss"})
++
++
++class TurnImages(NamedTuple):
++    """One row's images, in its prompt's placeholder order: their patches and their family's grid (one of
++    :data:`GRID_KEYS`)."""
++
++    pixel_values: torch.Tensor
++    grid: torch.Tensor
++
++
++def _grid_patches(grid: torch.Tensor) -> torch.Tensor:
++    return grid.prod(dim=-1)
++
++
++def _positioned_patches(positions: torch.Tensor) -> torch.Tensor:
++    # The processor pads each image's patches to a fixed budget at position (-1, -1).
++    return (positions != -1).all(dim=-1).sum(dim=-1)
++
++
++# The image-row families: each one's grid key, its per-image patch count read off that grid, and the vision config field
++# whose square is the patches one placeholder pools.
++_FAMILY_LAYOUTS: dict[str, tuple[str, Callable[[torch.Tensor], torch.Tensor], str]] = {
++    "gemma4": (IMAGE_POSITIONS_KEY, _positioned_patches, "pooling_kernel_size"),
++    "qwen3_vl": (IMAGE_GRID_KEY, _grid_patches, "spatial_merge_size"),
++    "qwen3_5": (IMAGE_GRID_KEY, _grid_patches, "spatial_merge_size"),
++}
++
++
++@dataclass(frozen=True)
++class ImageRowFamily:
++    """A vision family's rows: its image processor, the placeholder id its prompts expand per image, the batch key of its
++    grid, each image's patch count read off that grid and the patches one placeholder pools."""
++
++    model_type: str
++    image_processor: Any
++    image_token_id: int
++    grid_key: str
++    image_patches: Callable[[torch.Tensor], torch.Tensor]
++    patches_per_placeholder: int
++
++    def build_images(self, images: Sequence[Any]) -> TurnImages:
++        encoded = self.image_processor(images=list(images), return_tensors="pt")
++        return TurnImages(encoded[PIXEL_VALUES_KEY], encoded[self.grid_key])
++
++    def placeholder_count(self, grid: torch.Tensor) -> int:
++        return int((self.image_patches(grid) // self.patches_per_placeholder).sum())
++
++
++def resolve_image_row_family(model, image_processor) -> ImageRowFamily:
++    """Raises for a family no layout covers, or a run without the checkpoint's image processor."""
++    config = base_transformers_model(model).config
++    layout = _FAMILY_LAYOUTS.get(config.model_type)
++    if layout is None:
++        raise ValueError(
++            f"train_on_image_observations: true, but model_type {config.model_type!r} has no image-row builder; "
++            f"only {sorted(_FAMILY_LAYOUTS)} rebuild a turn's pixel inputs and check its placeholder count. "
++            "Train a supported family, or set train_on_image_observations: false."
++        )
++    if image_processor is None:
++        raise ValueError(
++            "train_on_image_observations: true, but the trainer got no image_processor: the checkpoint ships no "
++            "processor, or the run loads its text tower only (text_only_model). Load the multimodal checkpoint."
++        )
++    grid_key, image_patches, pooling_field = layout
++    return ImageRowFamily(
++        config.model_type,
++        image_processor,
++        config.image_token_id,
++        grid_key,
++        image_patches,
++        getattr(config.vision_config, pooling_field) ** 2,
++    )
++
++
++def reject_image_rows_under_tensor_parallel(parallelism_config) -> None:
++    """A TP or ETP group re-broadcasts each micro-batch's tensors in place from its leader after TRL's per-rank shuffle,
++    and a micro-batch's patch tensors differ in size between siblings holding different rows."""
++    if parallelism_config.is_tp_mode or parallelism_config.is_expert_tp_mode:
++        raise ValueError(
++            "train_on_image_observations: true is refused under tensor or expert-tensor parallelism: the group's "
++            "micro-batch re-broadcast from its leader sends tensors in place, and pixel_values and image_grid_thw "
++            "change size with the rows each sibling's shuffle drew. Train on FSDP2 data parallelism."
++        )
++
++
++def build_turn_images(
++    family: ImageRowFamily,
++    trajectory: Trajectory,
++    message: Message,
++    prompt_ids: Sequence[int],
++    cache: dict[str, TurnImages],
++) -> TurnImages | None:
++    """The images ``message``'s request carried, rebuilt from ``trajectory``'s compacted bytes; ``None`` for a turn that
++    showed none. Raises ``ValueError`` when ``prompt_ids`` hold another count of placeholders than the processor makes
++    of those images: the row would run its tower against the wrong tokens. ``cache`` keeps one encode per image."""
++    ids = message.prompt_image_ids or ()
++    for image_id in ids:
++        if image_id not in cache:
++            if image_id not in trajectory.images:
++                raise ValueError(
++                    f"the turn's request carried image {image_id}, which its trajectory holds no bytes of: the record "
++                    "was not compacted from the observation that showed it (compact_trajectory_images)"
++                )
++            cache[image_id] = family.build_images([decode_image(trajectory.images[image_id]).convert("RGB")])
++    expected = sum(family.placeholder_count(cache[i].grid) for i in ids)
++    found = sum(1 for token in prompt_ids if token == family.image_token_id)
++    if found != expected:
++        raise ValueError(
++            f"a {family.model_type} turn's engine prompt holds {found} image placeholder tokens, and the trainer's "
++            f"image processor makes {expected} of its {len(ids)} image(s): the engine and the trainer resize the "
++            "images differently (processor version, min_pixels/max_pixels), or the engine returned its prompt ids "
++            "unexpanded. Serve the checkpoint's own preprocessor config, and for a Qwen family send images already "
++            "at a multiple of the patch grid."
++        )
++    if not ids:
++        return None
++    return TurnImages(torch.cat([cache[i].pixel_values for i in ids]), torch.cat([cache[i].grid for i in ids]))
++
++
++def stack_turn_images(
++    rows_images: Sequence[TurnImages | None], prompt_completion_ids: torch.Tensor, family: ImageRowFamily
++) -> dict[str, Any]:
++    """The batch keys of a round's images, row-aligned through ``num_images``: TRL's buffer shuffle and split, and
++    :func:`select_image_rows`, move each row's patches and grids with it."""
++    held = [images for images in rows_images if images is not None]
++    return {
++        PIXEL_VALUES_KEY: torch.cat([images.pixel_values for images in held]),
++        family.grid_key: torch.cat([images.grid for images in held]),
++        NUM_IMAGES_KEY: [0 if images is None else images.grid.size(0) for images in rows_images],
++        TOKEN_TYPES_KEY: (prompt_completion_ids == family.image_token_id).to(torch.int32) * IMAGE_TOKEN_TYPE,
++    }
++
++
++def select_image_rows(images: dict[str, Any], rows: Sequence[int]) -> dict[str, Any] | None:
++    """The image keys of ``rows``, in that order, on the device of the round's token types (a round keeps its patches on
++    the host); ``None`` where they show no image, as a vision tower given no patch has nothing to encode."""
++    if not any(images[NUM_IMAGES_KEY][i] for i in rows):
++        return None
++    order = torch.tensor(list(rows), dtype=torch.long)
++    picked = unsplit_pixel_values_by_grid(permute_rows(split_pixel_values_by_grid(images), order))
++    device = images[TOKEN_TYPES_KEY].device
++    return {key: value.to(device) if torch.is_tensor(value) else value for key, value in picked.items()}
++
++
++class TurnImageScoringMixin:
++    """Mixed in ahead of ``GRPOTrainer``: its full-logits scorer slices a batch's images into chunks of rows, and a
++    chunk showing no image forwards without the image keys, which an empty patch tensor would send through the
++    tower."""
++
++    def _full_logits_logps(self, model, input_ids, attention_mask, logits_to_keep, batch_size=None, **kwargs):
++        num_images = kwargs.get(NUM_IMAGES_KEY)
++        if num_images is None:
++            return super()._full_logits_logps(
++                model, input_ids, attention_mask, logits_to_keep, batch_size=batch_size, **kwargs
++            )
++        images = {
++            key: value
++            for key in (PIXEL_VALUES_KEY, *GRID_KEYS, NUM_IMAGES_KEY, TOKEN_TYPES_KEY)
++            if (value := kwargs.pop(key, None)) is not None
++        }
++        unread = sorted(key for key, value in kwargs.items() if value is not None and key not in _SCORER_KNOBS)
++        if unread:
++            raise RuntimeError(f"the image-row scorer got modality inputs it does not slice: {unread}")
++        rows = input_ids.size(0)
++        batch_size = batch_size or rows
++        scored = []
++        for start in range(0, rows, batch_size):
++            chunk = range(start, min(start + batch_size, rows))
++            chunk_images = select_image_rows(images, chunk) or {}
++            scored.append(
++                super()._full_logits_logps(
++                    model,
++                    input_ids[start : chunk.stop],
++                    attention_mask[start : chunk.stop],
++                    logits_to_keep,
++                    batch_size=len(chunk),
++                    **kwargs,
++                    **chunk_images,
++                )
++            )
++        logps = torch.cat([part[0] for part in scored])
++        entropies = None if scored[0][1] is None else torch.cat([part[1] for part in scored])
++        aux = None if scored[0][2] is None else torch.stack([part[2] for part in scored]).mean()
++        return logps, entropies, aux
+diff --git a/human-docs/models.md b/human-docs/models.md
+index 5b7a6241..4099d4ea 100644
+--- a/human-docs/models.md
++++ b/human-docs/models.md
+@@ -67,7 +67,10 @@ Image data works for SFT, DPO, KTO, SMPO and both distillation trainers. PaliGem
+ takes it through SFT and distillation only, and Nemotron-H refuses it on DPO and
+ KTO. Reward modeling takes images only on checkpoints with a multimodal
+ sequence-classification head, such as Gemma 4 and Qwen3.5/3.6. Classification, the
+-GRPO trainers and embedding are text-only.
++GRPO trainers and embedding are text-only, except that environmental GRPO can train on
++images an environment shows, for Qwen3-VL, dense Qwen3.5 and Gemma 4
++([Image observations](../agent-docs/training-methods/async-grpo/objective.md#image-observations));
++that path is tested on CPU only so far.
+ 
+ ## Adding a family
+ 
+diff --git a/scripts/training/grpo/environmental.py b/scripts/training/grpo/environmental.py
+index 70a3499d..8c18d2dc 100644
+--- a/scripts/training/grpo/environmental.py
++++ b/scripts/training/grpo/environmental.py
+@@ -555,6 +555,10 @@ def main():
+         callbacks=callbacks,
+         async_config=async_config,
+         environment_config=env_config,
++        # The processor the engine encodes the observations' images with, which rebuilds them per turn row.
++        image_processor=(
++            getattr(export_processor, "image_processor", None) if async_config.train_on_image_observations else None
++        ),
+         save_completions=args.save_completions,
+         **distributed_trainer_kwargs(args, parallelism_config, dataset_presharded=dataset_presharded),
+     )
+diff --git a/tests/common/env_grpo_batch.py b/tests/common/env_grpo_batch.py
+index 0712f3a3..633fcdcb 100644
+--- a/tests/common/env_grpo_batch.py
++++ b/tests/common/env_grpo_batch.py
+@@ -99,7 +99,7 @@ def batch_host(
+     host.pad_token_id, host.eos_token_id = 0, 2
+     host._tokenize_step_rows = lambda results: [[r] for r in rows]
+     host._get_per_token_logps_and_entropies = lambda model, ids, mask, keep, compute_entropy: (policy, None, None)
+-    host._compute_ref_logps = lambda ids, mask, keep, order, plan=None: reference
++    host._compute_ref_logps = lambda ids, mask, keep, order, plan=None, images=None: reference
+     host._metrics = {"train": defaultdict(list), "eval": defaultdict(list)}
+     host._save_completions, host.log_completions = save_completions, False
+     host._logs = unbounded_completion_logs()
+diff --git a/tests/common/env_image_rows.py b/tests/common/env_image_rows.py
+new file mode 100644
+index 00000000..b97b3c6a
+--- /dev/null
++++ b/tests/common/env_image_rows.py
+@@ -0,0 +1,147 @@
++"""Image rows for environmental GRPO CPU tests: each image-row family's tiny policy at its tiny processor's vocabulary,
++and a trainer host whose row, stack and scoring paths are the real ones."""
++
++import types
++from collections import defaultdict
++from collections.abc import Callable
++from typing import NamedTuple
++
++import torch
++from transformers import Gemma4ImageProcessor, Gemma4Processor, Gemma4VideoProcessor
++from transformers.models.gemma4.feature_extraction_gemma4 import Gemma4AudioFeatureExtractor
++
++from halo.configs.grpo_environmental import AsyncRolloutConfig
++from halo.trainers.grpo.environmental.step_batch import BatchBuildFence
++from halo.trainers.grpo.environmental.trainer import DistributedAsyncEnvironmentalGRPOTrainer
++from halo.trainers.grpo.environmental.turn_images import resolve_image_row_family
++from halo.trainers.grpo.rollout.completions_logging import unbounded_completion_logs
++from tests.common.image_episodes import ImageObservationEnvironment
++from tests.common.tiny_models import (
++    TINY_MOE_VLM_FAMILIES,
++    TINY_QWEN3_VL_FAMILY,
++    tiny_family_model,
++    word_level_tokenizer,
++)
++from tests.common.tiny_processors import tiny_processor
++from tests.common.world_metrics import attach_world_metrics
++
++# Gemma 4's processor reads each marker off its tokenizer by attribute.
++_GEMMA4_MARKERS = {
++    "image_token": "<|image|>",
++    "boi_token": "<|image>",
++    "eoi_token": "<image|>",
++    "audio_token": "<|audio|>",
++    "boa_token": "<|audio>",
++    "eoa_token": "<audio|>",
++}
++# The smallest soft-token budget the processor takes: a 64x64 frame resizes to 24x24 patches, 64 placeholders.
++_GEMMA4_MAX_SOFT_TOKENS = 70
++
++
++def _tiny_qwen3_vl_policy(processor) -> torch.nn.Module:
++    """The tiny Qwen3-VL composite at ``processor``'s vocabulary and image placeholder, seeded."""
++    torch.manual_seed(0)
++    model = tiny_family_model(TINY_QWEN3_VL_FAMILY, processor.tokenizer)
++    model.config.image_token_id = processor.image_token_id
++    model.config.video_token_id = processor.video_token_id
++    return model
++
++
++def image_rows_host(model, processor, *, env=None, train_on_image_observations: bool = True):
++    """A trainer stand-in whose tokenize, stack and scoring paths are real, scoring through ``model``'s full logits."""
++    host = attach_world_metrics(object.__new__(DistributedAsyncEnvironmentalGRPOTrainer))
++    host.model = model
++    host.args = types.SimpleNamespace(
++        per_device_train_batch_size=2, per_device_eval_batch_size=2, steps_per_generation=2
++    )
++    host.accelerator = types.SimpleNamespace(unwrap_model=lambda module: module, is_main_process=False)
++    host.async_config = AsyncRolloutConfig(train_on_image_observations=train_on_image_observations)
++    host._rollout_env = env or ImageObservationEnvironment()
++    host._tokenizer = processor.tokenizer
++    host._tokenizer.model_max_length = 512
++    host._batch_errors = BatchBuildFence()
++    host._warned_once = set()
++    host._is_correction = False
++    host._use_chunked_grpo_logprobs = True
++    host._metrics = {"train": defaultdict(list), "eval": defaultdict(list)}
++    host._logs = unbounded_completion_logs()
++    host.temperature = 1.0
++    host.model_kwarg_keys = {"logits_to_keep"}
++    host._entropy_bonus_enabled = False
++    host.pad_token_id, host.eos_token_id = processor.tokenizer.pad_token_id, processor.tokenizer.eos_token_id
++    if train_on_image_observations:
++        host._image_rows = resolve_image_row_family(model, processor.image_processor)
++        host._SCORED_BATCHES_CARRY_IMAGES = True
++    return host
++
++
++class ImageFamilyCase(NamedTuple):
++    """A family's tiny processor and policy, the placeholders one test frame expands to, the policy's vision tower, how
++    many images one tower call encodes, and a tower weight that takes a gradient only when a forward shows an image."""
++
++    processor: object
++    model: torch.nn.Module
++    placeholders_per_image: int
++    tower: torch.nn.Module
++    tower_images: Callable[[torch.Tensor], int]
++    tower_weight: Callable[[], torch.Tensor]
++
++
++def _tiny_gemma4_processor() -> Gemma4Processor:
++    tokenizer = word_level_tokenizer("user assistant Describe the image . A square of noise".split())
++    tokenizer.add_special_tokens({"additional_special_tokens": list(_GEMMA4_MARKERS.values())})
++    for name, token in _GEMMA4_MARKERS.items():
++        setattr(tokenizer, name, token)
++    tokenizer.image_token_id = tokenizer.convert_tokens_to_ids(_GEMMA4_MARKERS["image_token"])
++    template = (
++        "{% for m in messages %}{{ m['role'] }} {% for p in m['content'] %}{% if p['type'] == 'image' %}"
++        f"{_GEMMA4_MARKERS['image_token']}"
++        "{% else %}{{ p['text'] }} {% endif %}{% endfor %}<eos> {% endfor %}"
++    )
++    return Gemma4Processor(
++        feature_extractor=Gemma4AudioFeatureExtractor(),
++        image_processor=Gemma4ImageProcessor(max_soft_tokens=_GEMMA4_MAX_SOFT_TOKENS),
++        tokenizer=tokenizer,
++        video_processor=Gemma4VideoProcessor(),
++        chat_template=template,
++    )
++
++
++def _tiny_gemma4_policy(processor: Gemma4Processor) -> torch.nn.Module:
++    """The tiny Gemma 4 composite at ``processor``'s vocabulary, its image tokens attending each other as the released
++    checkpoints' do (``use_bidirectional_attention: vision``), seeded."""
++    torch.manual_seed(0)
++    model = tiny_family_model(
++        TINY_MOE_VLM_FAMILIES["gemma4"],
++        processor.tokenizer,
++        overrides={"max_position_embeddings": 512, "use_bidirectional_attention": "vision"},
++    )
++    model.config.image_token_id = processor.image_token_id
++    model.config.video_token_id = processor.video_token_id
++    return model
++
++
++def image_family_cases() -> dict[str, ImageFamilyCase]:
++    """One case per image-row family, keyed by its ``model_type``."""
++    qwen_processor = tiny_processor("qwen3_5_moe")
++    qwen = _tiny_qwen3_vl_policy(qwen_processor)
++    gemma_processor = _tiny_gemma4_processor()
++    gemma = _tiny_gemma4_policy(gemma_processor)
++    return {
++        "qwen3_vl": ImageFamilyCase(
++            qwen_processor,
++            qwen,
++            4,
++            qwen.model.visual,
++            lambda pixels: pixels.size(0) // 16,
++            lambda: qwen.model.visual.patch_embed.proj.weight.grad,
++        ),
++        "gemma4": ImageFamilyCase(
++            gemma_processor,
++            gemma,
++            64,
++            gemma.model.vision_tower,
++            lambda pixels: pixels.size(0),
++            lambda: gemma.model.vision_tower.patch_embedder.input_proj.weight.grad,
++        ),
++    }
+diff --git a/tests/common/image_episodes.py b/tests/common/image_episodes.py
+new file mode 100644
+index 00000000..3ea04c36
+--- /dev/null
++++ b/tests/common/image_episodes.py
+@@ -0,0 +1,111 @@
++"""Image-observation episodes for CPU tests: an environment showing one image per user turn, and a fake chat engine
++that expands each request's image placeholders with the tiny Qwen-VL processor, as vLLM returns its prompt ids."""
++
++import asyncio
++import base64
++import io
++
++import numpy as np
++from PIL import Image
++
++from halo.environments.environment_base import EnvironmentBase
++from halo.environments.episodes.episode_scoring import EpisodeGrade
++from halo.environments.episodes.messages import Message, StepOutcome, Trajectory
++from halo.environments.rollout_config import RolloutConfig
++from halo.environments.rollouts.episode_loop import TurnGeneration
++from halo.environments.rollouts.ray_actors import EnvironmentActor
++
++# The tiny Qwen-VL processor keeps a 64x64 frame: a (1, 4, 4) patch grid, 4 placeholders after the 2x2 merge.
++IMAGE_SIDE = 64
++# What every fake turn samples: three ids of the tiny vocabulary, the last its eos.
++SAMPLED_IDS = [4, 5, 1]
++
++
++def png_data_uri(seed: int) -> str:
++    """A seeded noise image as the PNG data URI an environment puts in an ``image_url`` part."""
++    pixels = (np.random.RandomState(seed).rand(IMAGE_SIDE, IMAGE_SIDE, 3) * 255).astype("uint8")
++    buffer = io.BytesIO()
++    Image.fromarray(pixels).save(buffer, format="PNG")
++    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
++
++
++def image_turn(text: str, url: str) -> Message:
++    return Message.user([{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": url}}])
++
++
++class ImageObservationEnvironment(EnvironmentBase):
++    """Shows image ``seeds[0]`` on reset and the next seed after each turn, then ends; every episode grades 1."""
++
++    def __init__(self, seeds: tuple[int, ...] = (1, 2), **kwargs):
++        super().__init__(max_turns=len(seeds), **kwargs)
++        self.seeds = seeds
++
++    def _reset_single(self, prompt, context=None) -> Trajectory:
++        trajectory = Trajectory()
++        trajectory.add_message(image_turn(str(prompt), png_data_uri(self.seeds[0])))
++        return trajectory
++
++    def _step_single(self, trajectory, action, context=None) -> StepOutcome:
++        turn = trajectory.num_turns
++        done = turn >= len(self.seeds)
++        if not done:
++            trajectory.add_message(image_turn("Describe the image .", png_data_uri(self.seeds[turn])))
++        return StepOutcome(trajectory, 0.0, done, False, {})
++
++    def _grade_episode(self, trajectory, context=None) -> EpisodeGrade:
++        return EpisodeGrade(objective=1.0)
++
++
++def request_conversation(messages: list[dict]) -> tuple[list[dict], list[Image.Image]]:
++    """A chat request as the processor's template reads it, and its images in placeholder order."""
++    conversation, images = [], []
++    for message in messages:
++        content = message["content"]
++        parts = [{"type": "text", "text": content}] if isinstance(content, str) else []
++        for part in content if isinstance(content, list) else []:
++            if part["type"] == "image_url":
++                payload = part["image_url"]["url"].split(",", 1)[1]
++                images.append(Image.open(io.BytesIO(base64.b64decode(payload))).convert("RGB"))
++                parts.append({"type": "image"})
++            else:
++                parts.append(part)
++        conversation.append({"role": message["role"], "content": parts})
++    return conversation, images
++
++
++def processor_engine(processor, sent: list[list[dict]]):
++    """An actor ``_generate`` stand-in: the prompt ids the processor expands from the request, as vLLM returns them,
++    and :data:`SAMPLED_IDS`; each request is appended to ``sent``."""
++
++    async def generate(client, url, messages, config, reasoning_effort=None) -> TurnGeneration:
++        sent.append(messages)
++        conversation, images = request_conversation(messages)
++        text = processor.apply_chat_template(conversation, tokenize=False)
++        encoded = processor(text=[text], images=[images] if images else None, return_tensors="pt")
++        return TurnGeneration(
++            "a square",
++            [],
++            "",
++            len(SAMPLED_IDS),
++            token_ids=list(SAMPLED_IDS),
++            token_logprobs=[-1.0] * len(SAMPLED_IDS),
++            prompt_token_ids=encoded["input_ids"][0].tolist(),
++        )
++
++    return generate
++
++
++async def play_image_episode(processor, env_kwargs: dict | None = None, sent: list | None = None):
++    """One episode of :class:`ImageObservationEnvironment` through the real actor off-cluster, against the processor
++    engine."""
++    cls = EnvironmentActor.__ray_metadata__.modified_class
++    actor = cls.__new__(cls)
++    actor.__init__(actor_id=0, env_type=(ImageObservationEnvironment, env_kwargs or {}), env_config={})
++    actor._http_client = None
++    actor._generate = processor_engine(processor, [] if sent is None else sent)
++    return await actor.run_episode("Describe the image .", None, "http://engine", RolloutConfig(max_retries=0))
++
++
++def image_episode(processor, env_kwargs: dict | None = None, sent: list | None = None):
++    """:func:`play_image_episode` run to completion, for a suite without a coroutine runner."""
++    return asyncio.run(play_image_episode(processor, env_kwargs, sent))
+diff --git a/tests/cpu/environments/test_image_observations.py b/tests/cpu/environments/test_image_observations.py
+new file mode 100644
+index 00000000..f64d1b3e
+--- /dev/null
++++ b/tests/cpu/environments/test_image_observations.py
+@@ -0,0 +1,126 @@
++#!/usr/bin/env python
++"""Image observations on the rollout side: the per-turn record of the images each request carried, the compact form a
++finished trajectory crosses Ray in, and the view's cap on the images a prompt keeps."""
++
++import base64
++import io
++import pickle
++
++import pytest
++from PIL import Image
++
++from halo.environments.episodes.image_parts import (
++    COMPACT_IMAGE_SCHEME,
++    DROPPED_IMAGE_TEXT,
++    compact_trajectory_images,
++    content_image_ids,
++    image_id,
++    logged_content,
++    request_image_ids,
++)
++from halo.environments.episodes.messages import Message, Trajectory
++from halo.environments.rollouts.episode_loop import TurnGeneration, step_context_from_generation
++from tests.common.image_episodes import (
++    ImageObservationEnvironment,
++    image_turn,
++    play_image_episode,
++    png_data_uri,
++)
++from tests.common.tiny_processors import tiny_processor
++
++
++def _three_image_history() -> list[Message]:
++    return [
++        image_turn("first", png_data_uri(1)),
++        Message.assistant("one"),
++        image_turn("second", png_data_uri(2)),
++        Message.assistant("two"),
++        image_turn("third", png_data_uri(3)),
++    ]
++
++
++def test_compaction_stores_each_image_once_as_bytes_and_keeps_its_id():
++    """An image shown twice crosses Ray once, as raw bytes, and every part still names the image the engine saw."""
++    shown_twice = png_data_uri(7)
++    trajectory = Trajectory(
++        messages=[image_turn("a", shown_twice), Message.assistant("x"), image_turn("b", shown_twice)]
++    )
++    before = [content_image_ids(m.content) for m in trajectory.messages]
++
++    compact_trajectory_images(trajectory)
++    compact_trajectory_images(trajectory)
++
++    assert [content_image_ids(m.content) for m in trajectory.messages] == before
++    assert list(trajectory.images) == [image_id(shown_twice)]
++    assert trajectory.images[image_id(shown_twice)] == base64.b64decode(shown_twice.split(",", 1)[1])
++    assert Image.open(io.BytesIO(trajectory.images[image_id(shown_twice)])).size == (64, 64)
++    assert b"data:image" not in pickle.dumps(trajectory)
++    assert trajectory.messages[0].content[1]["image_url"]["url"].startswith(COMPACT_IMAGE_SCHEME)
++
++
++def test_compaction_refuses_an_image_the_trainer_could_not_read():
++    trajectory = Trajectory(messages=[image_turn("a", "https://example.com/frame.png")])
++    with pytest.raises(ValueError, match="not a base64 data URI"):
++        compact_trajectory_images(trajectory)
++
++
++def test_the_view_keeps_the_last_images_and_marks_the_dropped_ones():
++    env = ImageObservationEnvironment(max_prompt_images=2)
++    history = _three_image_history()
++
++    view = env.observation_view(history)
++
++    assert env.rewrites_history_in_view, "a capped view rewrites earlier turns, so only per-turn rows match it"
++    assert [len(content_image_ids(m.content)) for m in view] == [0, 0, 1, 0, 1]
++    assert view[0].content[1] == {"type": "text", "text": DROPPED_IMAGE_TEXT}
++    assert content_image_ids(view[4].content) == [image_id(png_data_uri(3))]
++    assert len(content_image_ids(history[0].content)) == 1, "the view must not edit the trajectory's own record"
++
++
++def test_an_uncapped_view_shows_every_image_and_rewrites_nothing():
++    env = ImageObservationEnvironment()
++    view = env.observation_view(_three_image_history())
++    assert not env.rewrites_history_in_view
++    assert sum(len(content_image_ids(m.content)) for m in view) == 3
++
++
++def test_the_image_cap_refuses_a_non_positive_count():
++    with pytest.raises(ValueError, match="max_prompt_images"):
++        ImageObservationEnvironment(max_prompt_images=0)
++
++
++def test_a_text_request_stamps_no_image_ids():
++    """A text episode's assistant turns carry exactly what they did before images existed."""
++    request = [{"role": "user", "content": "2+2?"}]
++    context = step_context_from_generation(
++        None, TurnGeneration("4", [], "", 1, token_ids=[3]), prompt_image_ids=request_image_ids(request)
++    )
++    assert "prompt_image_ids" not in context
++
++
++async def test_an_actor_episode_records_each_turns_images_and_ships_them_compact():
++    """Through the real actor: each assistant turn names the images its own request carried (under the view's cap),
++    and the result that crosses Ray holds each image once and no base64."""
++    processor = tiny_processor("qwen3_5_moe")
++    sent: list[list[dict]] = []
++
++    result = await play_image_episode(processor, {"max_prompt_images": 1}, sent)
++
++    assert result.error is None, result.error
++    first, second = image_id(png_data_uri(1)), image_id(png_data_uri(2))
++    assert [request_image_ids(request) for request in sent] == [(first,), (second,)]
++    turns = [m for m in result.trajectory.messages if m.role == "assistant"]
++    assert [m.prompt_image_ids for m in turns] == [(first,), (second,)]
++    assert set(result.trajectory.images) == {first, second}
++    assert b"data:image" not in pickle.dumps(result)
++
++
++def test_the_completions_log_names_images_without_their_payload():
++    content = [{"type": "text", "text": "look: "}, {"type": "image_url", "image_url": {"url": png_data_uri(1)}}]
++    logged = logged_content(content)
++    assert logged == f"look: [image {image_id(png_data_uri(1))[:12]}]"
++    assert logged_content("plain") == "plain"
++
++
++if __name__ == "__main__":
++    raise SystemExit(pytest.main([__file__, "-v"]))
+diff --git a/tests/cpu/grpo/test_env_image_rows.py b/tests/cpu/grpo/test_env_image_rows.py
+new file mode 100644
+index 00000000..cc1b5bc9
+--- /dev/null
++++ b/tests/cpu/grpo/test_env_image_rows.py
+@@ -0,0 +1,451 @@
++#!/usr/bin/env python
++"""Environmental GRPO on image observations: per-turn rows rebuilt with the images each request carried, the
++placeholder-count check, the refusals of every path that would train a row image-blind, the stacked round's images
++through scoring and TRL's buffer shuffle, and the loss forward on a tiny Qwen3-VL and a tiny Gemma 4 that must see
++them."""
++
++import types
++
++import pytest
++import torch
++from transformers import Qwen3_5Config, Qwen3Config
++from trl.trainer.grpo_trainer import GRPOTrainer
++from trl.trainer.utils import (
++    shuffle_sequence_dict,
++    split_pixel_values_by_grid,
++    split_tensor_dict,
++    unsplit_pixel_values_by_grid,
++)
++
++from halo.configs.grpo_environmental import AsyncRolloutConfig
++from halo.data.vlm_render import decode_image
++from halo.environments.episodes.episode_keys import EPISODE_INVALID_REASON_KEY
++from halo.environments.episodes.image_parts import image_id
++from halo.environments.rollouts.episode_loop import RolloutResult
++from halo.trainers.grpo.environmental.step_batch import _row_on_device
++from halo.trainers.grpo.environmental.trajectory_tokenize import single_trajectory_row
++from halo.trainers.grpo.environmental.turn_images import (
++    IMAGE_GRID_KEY,
++    IMAGE_POSITIONS_KEY,
++    NUM_IMAGES_KEY,
++    PIXEL_VALUES_KEY,
++    TOKEN_TYPES_KEY,
++    TurnImages,
++    reject_image_rows_under_tensor_parallel,
++    resolve_image_row_family,
++    select_image_rows,
++    stack_turn_images,
++)
++from tests.common.env_grpo_batch import batch_host, build, episode
++from tests.common.env_grpo_batch import row as text_row
++from tests.common.env_image_rows import image_family_cases, image_rows_host
++from tests.common.image_episodes import SAMPLED_IDS, image_episode, png_data_uri
++
++CPU = torch.device("cpu")
++_BLOCKERS = {
++    "train_on_sampled_tokens": {"train_on_sampled_tokens": False},
++    "packed_microbatch_tokens": {"packed_microbatch_tokens": 4096},
++    "routing_replay": {"routing_replay": "recompute"},
++    "score_centering_top_k": {"score_centering_top_k": 16},
++    "loss_forward_importance_weights": {"loss_forward_importance_weights": True},
++    "isr_engine_reference": {"isr_engine_reference": True},
++}
++
++
++@pytest.fixture(scope="module")
++def cases():
++    return image_family_cases()
++
++
++@pytest.fixture(params=["qwen3_vl", "gemma4"])
++def case(request, cases):
++    return cases[request.param]
++
++
++@pytest.fixture(scope="module")
++def tiny(cases):
++    return cases["qwen3_vl"].processor, cases["qwen3_vl"].model
++
++
++def _rows(host, results: list[RolloutResult]):
++    rows = host._tokenize_step_rows(results)
++    return [_row_on_device(row, CPU) for per_traj in rows for row in per_traj]
++
++
++def test_image_rows_are_off_by_default_and_refused_beside_every_blind_path(subtests):
++    assert AsyncRolloutConfig().train_on_image_observations is False
++    AsyncRolloutConfig(train_on_image_observations=True)
++    assert _BLOCKERS
++    for knob, fields in _BLOCKERS.items():
++        with subtests.test(knob), pytest.raises(ValueError, match=knob):
++            AsyncRolloutConfig(train_on_image_observations=True, **fields)
++
++
++def test_only_a_supported_vision_family_with_its_image_processor_builds_rows(tiny, cases):
++    processor, model = tiny
++    family = resolve_image_row_family(model, processor.image_processor)
++    assert (family.image_token_id, family.grid_key, family.patches_per_placeholder) == (
++        processor.image_token_id,
++        IMAGE_GRID_KEY,
++        4,
++    )
++    gemma = cases["gemma4"]
++    family = resolve_image_row_family(gemma.model, gemma.processor.image_processor)
++    assert (family.image_token_id, family.grid_key, family.patches_per_placeholder) == (
++        gemma.processor.image_token_id,
++        IMAGE_POSITIONS_KEY,
++        9,
++    )
++
++    dense_qwen35 = torch.nn.Module()
++    dense_qwen35.config = Qwen3_5Config()
++    assert resolve_image_row_family(dense_qwen35, processor.image_processor).model_type == "qwen3_5"
++
++    text_model = torch.nn.Module()
++    text_model.config = Qwen3Config()
++    with pytest.raises(ValueError, match="no image-row builder"):
++        resolve_image_row_family(text_model, processor.image_processor)
++    with pytest.raises(ValueError, match="no image_processor"):
++        resolve_image_row_family(model, None)
++
++
++def test_each_turn_row_carries_exactly_the_images_its_request_showed(case):
++    """Uncapped, turn 2's prompt shows both frames; capped to one, only the second: the row follows the engine."""
++    processor, model = case.processor, case.model
++    for cap, expected in ((None, [[1], [1, 2]]), (1, [[1], [2]])):
++        env_kwargs = {} if cap is None else {"max_prompt_images": cap}
++        result = image_episode(processor, env_kwargs)
++        host = image_rows_host(model, processor)
++        rows = _rows(host, [result])
++        host._batch_errors.reject()
++
++        assert [row.completion_ids.tolist() for row in rows] == [SAMPLED_IDS, SAMPLED_IDS]
++        for row, seeds in zip(rows, expected, strict=True):
++            assert row.images.grid.size(0) == len(seeds)
++            placeholders = int((row.prompt_ids == processor.image_token_id).sum())
++            assert placeholders == case.placeholders_per_image * len(seeds)
++            reference = processor.image_processor(
++                images=[_decoded(result, seed) for seed in seeds], return_tensors="pt"
++            )
++            torch.testing.assert_close(row.images.pixel_values, reference["pixel_values"])
++            torch.testing.assert_close(row.images.grid, reference[host._image_rows.grid_key])
++
++
++def _decoded(result: RolloutResult, seed: int):
++    return decode_image(result.trajectory.images[image_id(png_data_uri(seed))]).convert("RGB")
++
++
++def test_a_placeholder_count_the_processor_does_not_make_fails_the_step(case):
++    """An engine that resized differently would run the tower against the wrong tokens: the step raises."""
++    processor, model, expected = case.processor, case.model, case.placeholders_per_image
++    result = image_episode(processor)
++    turn = next(m for m in result.trajectory.messages if m.role == "assistant")
++    first = turn.prompt_token_ids.index(processor.image_token_id)
++    turn.prompt_token_ids = turn.prompt_token_ids[:first] + turn.prompt_token_ids[first + 1 :]
++    host = image_rows_host(model, processor)
++
++    _rows(host, [result])
++
++    with pytest.raises(
++        ValueError,
++        match=rf"holds {expected - 1} image placeholder tokens, and the trainer's image processor makes "
++        rf"{expected} ",
++    ):
++        host._batch_errors.reject()
++
++
++def test_an_image_episode_without_image_rows_fails_the_step(tiny):
++    processor, model = tiny
++    result = image_episode(processor)
++    host = image_rows_host(model, processor, train_on_image_observations=False)
++
++    _rows(host, [result])
++
++    with pytest.raises(ValueError, match="train_on_image_observations is false"):
++        host._batch_errors.reject()
++
++
++def test_a_turn_without_sampled_ids_drops_the_episode_instead_of_re_rendering_it(tiny):
++    """The fallback would re-render the trajectory as text, its placeholders unexpanded and no pixels behind them."""
++    processor, model = tiny
++    result = image_episode(processor)
++    next(m for m in result.trajectory.messages if m.role == "assistant").token_ids = None
++    host = image_rows_host(model, processor)
++    host._tokenize_trajectory = lambda _: pytest.fail("an image episode reached the whole-trajectory re-render")
++
++    rows = _rows(host, [result])
++
++    host._batch_errors.reject()
++    assert len(rows) == 1 and not rows[0].loss_mask.any() and rows[0].images is None
++    assert "shows images" in result.trajectory.info[EPISODE_INVALID_REASON_KEY]
++
++
++def test_an_unreadable_image_fails_the_step_on_every_rank(tiny):
++    """A decode error is recorded on the fence like a count mismatch, never raised on the one rank that hit it."""
++    processor, model = tiny
++    result = image_episode(processor)
++    result.trajectory.images[image_id(png_data_uri(1))] = b"not a png"
++    host = image_rows_host(model, processor)
++
++    _rows(host, [result])
++
++    with pytest.raises(ValueError, match="UnidentifiedImageError"):
++        host._batch_errors.reject()
++
++
++def test_tensor_parallel_image_rows_are_refused():
++    """Each TP sibling shuffles its own rows, and the leader's in-place re-broadcast cannot resize patch tensors."""
++    reject_image_rows_under_tensor_parallel(types.SimpleNamespace(is_tp_mode=False, is_expert_tp_mode=False))
++    for mode in ("is_tp_mode", "is_expert_tp_mode"):
++        flags = {"is_tp_mode": False, "is_expert_tp_mode": False, mode: True}
++        with pytest.raises(ValueError, match="tensor or expert-tensor parallelism"):
++            reject_image_rows_under_tensor_parallel(types.SimpleNamespace(**flags))
++
++
++def test_a_turn_without_engine_prompt_ids_fails_the_step(tiny):
++    processor, model = tiny
++    result = image_episode(processor)
++    next(m for m in result.trajectory.messages if m.role == "assistant").prompt_token_ids = None
++    host = image_rows_host(model, processor)
++
++    _rows(host, [result])
++
++    with pytest.raises(ValueError, match="without the engine's prompt token ids"):
++        host._batch_errors.reject()
++
++
++def test_the_whole_trajectory_render_refuses_an_image_episode(tiny):
++    processor, model = tiny
++    result = image_episode(processor)
++    host = image_rows_host(model, processor)
++
++    (row,) = single_trajectory_row(host._tokenize_trajectory(result))
++
++    assert not row.loss_mask.any()
++    with pytest.raises(ValueError, match="whole-trajectory re-render"):
++        host._batch_errors.reject()
++
++
++def test_stacked_images_follow_their_rows_through_selection():
++    """Rows showing 0, 1 and 2 images of two sizes: a permutation of rows takes each row's own patches and grids."""
++    small, wide = torch.tensor([[1, 2, 2]]), torch.tensor([[1, 2, 4]])
++    rows = [
++        None,
++        TurnImages(torch.full((4, 3), 1.0), small),
++        TurnImages(torch.cat([torch.full((8, 3), 2.0), torch.full((4, 3), 3.0)]), torch.cat([wide, small])),
++    ]
++    ids = torch.tensor([[0, 9, 0], [9, 9, 0], [9, 0, 0]])
++    images = stack_turn_images(rows, ids, types.SimpleNamespace(image_token_id=9, grid_key=IMAGE_GRID_KEY))
++
++    assert images[NUM_IMAGES_KEY] == [0, 1, 2]
++    assert images[TOKEN_TYPES_KEY].tolist() == [[0, 1, 0], [1, 1, 0], [1, 0, 0]]
++    picked = select_image_rows(images, [2, 0, 1])
++    assert picked[NUM_IMAGES_KEY] == [2, 0, 1]
++    assert picked[IMAGE_GRID_KEY].tolist() == [[1, 2, 4], [1, 2, 2], [1, 2, 2]]
++    assert picked[PIXEL_VALUES_KEY][:, 0].tolist() == [2.0] * 8 + [3.0] * 4 + [1.0] * 4
++    assert picked[TOKEN_TYPES_KEY].tolist() == [[1, 0, 0], [0, 1, 0], [1, 1, 0]]
++    assert select_image_rows(images, [0]) is None, "a selection showing no image must send no patch tensor"
++
++
++def test_stacked_patch_positions_follow_their_rows_through_selection():
++    """Gemma 4's layout, one padded patch block and one position block per image: a permutation of rows takes each
++    row's own blocks."""
++
++    def frames(*values: float) -> TurnImages:
++        return TurnImages(
++            torch.stack([torch.full((6, 3), value) for value in values]),
++            torch.stack([torch.full((6, 2), int(value)) for value in values]),
++        )
++
++    family = types.SimpleNamespace(image_token_id=9, grid_key=IMAGE_POSITIONS_KEY)
++    images = stack_turn_images([frames(1.0), None, frames(2.0, 3.0)], torch.tensor([[9], [0], [9]]), family)
++
++    assert set(images) == {PIXEL_VALUES_KEY, IMAGE_POSITIONS_KEY, NUM_IMAGES_KEY, TOKEN_TYPES_KEY}
++    picked = select_image_rows(images, [2, 1, 0])
++    assert picked[NUM_IMAGES_KEY] == [2, 0, 1]
++    assert picked[PIXEL_VALUES_KEY][:, 0, 0].tolist() == [2.0, 3.0, 1.0]
++    assert picked[IMAGE_POSITIONS_KEY][:, 0, 0].tolist() == [2, 3, 1]
++    assert IMAGE_GRID_KEY not in picked
++
++
++def test_a_round_keeps_its_patches_on_the_host_until_a_chunk_selects_them():
++    """Each turn row repeats its trajectory's image history, so a round on the device keeps its patches on the host and
++    a scoring chunk moves only its own rows' patches, to the device of the round's token ids."""
++    device = torch.device("meta")
++    image_row = text_row([4, 5])._replace(images=TurnImages(torch.ones(4, 3), torch.tensor([[1, 2, 2]])))
++    rows = [_row_on_device(r, device) for r in (image_row, text_row([6, 7]))]
++
++    assert rows[0].completion_ids.device == device
++    assert rows[0].images.pixel_values.device == CPU and rows[0].images.grid.device == CPU
++    ids = torch.tensor([[9, 4, 5], [0, 6, 7]], device=device)
++    family = types.SimpleNamespace(image_token_id=9, grid_key=IMAGE_GRID_KEY)
++    images = stack_turn_images([row.images for row in rows], ids, family)
++    assert images[PIXEL_VALUES_KEY].device == CPU, "the stacked round must not hold its patches on the device"
++    picked = select_image_rows(images, [1, 0])
++    assert picked[PIXEL_VALUES_KEY].device == device and picked[IMAGE_GRID_KEY].device == device
++    assert picked[NUM_IMAGES_KEY] == [0, 1]
++    assert picked[TOKEN_TYPES_KEY].device == device
++
++
++def test_the_step_batch_hands_the_loss_forward_its_images():
++    """The batch TRL's loss reads carries the stacked image keys beside the rows, a text row counting no image."""
++    image_row = text_row([4, 5])._replace(images=TurnImages(torch.ones(4, 3), torch.tensor([[1, 2, 2]])))
++    host = batch_host([image_row, text_row([6, 7])], torch.zeros(2, 2), training=True)
++    host._image_rows = types.SimpleNamespace(image_token_id=4, grid_key=IMAGE_GRID_KEY)
++    referenced = []
++    host._compute_ref_logps = lambda ids, mask, keep, order, plan=None, images=None: referenced.append(images)
++
++    batch = build(host, [episode(1.0), episode(0.0)])
++
++    assert batch[NUM_IMAGES_KEY] == [1, 0]
++    torch.testing.assert_close(batch[PIXEL_VALUES_KEY], torch.ones(4, 3))
++    assert batch[IMAGE_GRID_KEY].tolist() == [[1, 2, 2]]
++    assert batch[TOKEN_TYPES_KEY].tolist() == [[0, 1, 0], [0, 0, 0]]
++    assert referenced[0][NUM_IMAGES_KEY] == [1, 0], "the reference pass must score the rows with their images"
++
++
++def _trl_micro_batches(batch: dict, chunks: int) -> list[dict]:
++    """TRL 1.14's buffer refill in ``_prepare_inputs``: split the patches by row, shuffle, split, merge back."""
++    torch.manual_seed(3)
++    shuffled = shuffle_sequence_dict(split_pixel_values_by_grid(batch))
++    return [unsplit_pixel_values_by_grid(part) for part in split_tensor_dict(shuffled, chunks)]
++
++
++def _trl_loss_forward(host, model, micro: dict):
++    """The scoring call TRL 1.14's ``_compute_loss`` makes on a micro-batch."""
++    ids = torch.cat([micro["prompt_ids"], micro["completion_ids"]], dim=1)
++    mask = torch.cat([micro["prompt_mask"], micro["completion_mask"]], dim=1)
++    modality = [
++        name
++        for name in GRPOTrainer._full_logits_logps.__code__.co_varnames[
++            : GRPOTrainer._full_logits_logps.__code__.co_argcount
++        ]
++        if name not in ("self", "model", "input_ids", "attention_mask", "logits_to_keep", "batch_size")
++        and name not in ("compute_entropy", "compute_aux_loss")
++    ]
++    kwargs = {name: micro.get(name) for name in modality}
++    return host._get_per_token_logps_and_entropies(
++        model, ids, mask, micro["completion_ids"].size(1), compute_entropy=True, compute_aux_loss=False, **kwargs
++    )
++
++
++def _round(processor, model, seeds: tuple[tuple[int, int], ...]):
++    host = image_rows_host(model, processor)
++    results = [image_episode(processor, {"seeds": s}) for s in seeds]
++    rows = _rows(host, results)
++    # A dummy row, as rank padding adds: no image, fully masked.
++    (inert,) = single_trajectory_row(host._masked_trajectory_tensors())
++    rows.append(_row_on_device(inert, CPU))
++    host._batch_errors.reject()
++    return host, host._stack_rows(rows, CPU)
++
++
++def test_the_round_trains_on_its_images_end_to_end(case):
++    """Two episodes of two image turns plus a dummy row: the no-grad pass scores them in a dealt order, TRL's buffer
++    shuffles and splits them, and each micro-batch's loss forward reproduces its rows' scores, with every image reaching
++    the tower and the tower taking a gradient."""
++    processor, model = case.processor, case.model
++    host, step = _round(processor, model, ((1, 2), (3, 4)))
++    assert step.images[NUM_IMAGES_KEY] == [1, 2, 1, 2, 0]
++
++    seen: list[int] = []
++    hook = case.tower.register_forward_pre_hook(
++        lambda _m, args, kwargs: seen.append(case.tower_images(args[0] if args else kwargs["pixel_values"])),
++        with_kwargs=True,
++    )
++    order = torch.tensor([3, 0, 4, 2, 1])
++    model.eval()
++    with torch.no_grad():
++        scored = host._scored_rows(
++            model,
++            step.prompt_completion_ids[order],
++            step.attention_mask[order],
++            step.logits_to_keep,
++            order,
++            images=step.images,
++        )
++    assert sum(seen) == 6, "the no-grad pass must encode every image of the round once"
++
++    batch = {
++        "row": torch.arange(5),
++        "prompt_ids": step.prompt_ids,
++        "prompt_mask": step.prompt_mask,
++        "completion_ids": step.completion_ids,
++        "completion_mask": step.completion_mask,
++        **step.images,
++    }
++    model.train()
++    seen.clear()
++    for micro in _trl_micro_batches(batch, chunks=1)[:1] + _trl_micro_batches(batch, chunks=5):
++        model.zero_grad()
++        logps, _, _ = _trl_loss_forward(host, model, micro)
++        torch.testing.assert_close(logps.detach(), scored[micro["row"]], atol=1e-5, rtol=1e-4)
++        loss = -(logps * micro["completion_mask"]).sum()
++        loss.backward()
++        tower = case.tower_weight()
++        shows_images = sum(micro[NUM_IMAGES_KEY]) > 0
++        assert (tower is not None and bool(tower.abs().sum() > 0)) == shows_images
++    hook.remove()
++    assert 0 not in seen, "a micro-batch with no image must forward no empty patch tensor"
++
++
++def test_the_scores_read_the_pixels_not_only_the_placeholders(case):
++    """Same text, same token ids, other frames: a row's log-probs move with its images, and drop to the image-blind
++    values when the image keys are withheld. A family whose image tokens attend each other reads that from the token
++    types: zeroed, the row scores causally."""
++    processor, model = case.processor, case.model
++    model.eval()
++    scores = []
++    for seeds in ((1, 2), (5, 6)):
++        host, step = _round(processor, model, (seeds,))
++        with torch.no_grad():
++            scores.append(
++                host._scored_rows(
++                    model,
++                    step.prompt_completion_ids,
++                    step.attention_mask,
++                    step.logits_to_keep,
++                    None,
++                    images=step.images,
++                )
++            )
++    with torch.no_grad():
++        blind = host._scored_rows(model, step.prompt_completion_ids, step.attention_mask, step.logits_to_keep, None)
++    real = step.completion_mask.bool()
++    assert (scores[0] - scores[1])[real].abs().max() > 1e-4
++    assert (scores[1] - blind)[real].abs().max() > 1e-4
++    if getattr(model.config.get_text_config(), "use_bidirectional_attention", None) == "vision":
++        causal = {**step.images, TOKEN_TYPES_KEY: torch.zeros_like(step.images[TOKEN_TYPES_KEY])}
++        with torch.no_grad():
++            causal_scores = host._scored_rows(
++                model, step.prompt_completion_ids, step.attention_mask, step.logits_to_keep, None, images=causal
++            )
++        assert (scores[1] - causal_scores)[real].abs().max() > 1e-4
++
++
++def test_the_image_scorers_refuse_inputs_they_cannot_carry(tiny):
++    """A packed or replayed pass forwards no pixels, and the chunking scorer slices only the image keys it knows."""
++    processor, model = tiny
++    host = image_rows_host(model, processor)
++    ids = torch.zeros(1, 4, dtype=torch.long)
++    images = {NUM_IMAGES_KEY: [1]}
++    for packed_or_replayed in ({"plan": object()}, {"replay": object()}):
++        with pytest.raises(RuntimeError, match="packed or replayed scoring pass"):
++            host._scored_rows(model, ids, torch.ones_like(ids), 2, None, images=images, **packed_or_replayed)
++    with pytest.raises(RuntimeError, match=r"does not slice: \['image_sizes'\]"):
++        host._full_logits_logps(model, ids, torch.ones_like(ids), 2, num_images=[0], image_sizes=torch.ones(1, 2))
++
++
++def test_a_text_batch_scored_by_a_text_only_trainer_still_refuses_images(tiny):
++    """The bug trap stays: a trainer whose batches are text-only raises on a batch carrying modality inputs."""
++    processor, model = tiny
++    host = image_rows_host(model, processor, train_on_image_observations=False)
++    ids = torch.zeros(1, 4, dtype=torch.long)
++    with pytest.raises(RuntimeError, match="_SCORED_BATCHES_CARRY_IMAGES"):
++        host._get_per_token_logps_and_entropies(
++            model, ids, torch.ones_like(ids), 2, pixel_values=torch.zeros(4, 1536), num_images=[1]
++        )
++
++
++if __name__ == "__main__":
++    raise SystemExit(pytest.main([__file__, "-v"]))
+diff --git a/tests/cpu/grpo/test_env_length_ordered_rows.py b/tests/cpu/grpo/test_env_length_ordered_rows.py
+index f1e25b03..843d4aca 100644
+--- a/tests/cpu/grpo/test_env_length_ordered_rows.py
++++ b/tests/cpu/grpo/test_env_length_ordered_rows.py
+@@ -408,7 +408,7 @@ def test_the_batch_build_reads_bitwise_the_same_ratio_masks_and_advantages_dealt
+     for deal in (False, True):
+         host = batch_host(rows, torch.zeros(1), training=True, is_correction=True)
+         host._get_per_token_logps_and_entropies = rowwise_scores
+-        host._compute_ref_logps = lambda ids, mask, keep, order, plan=None: reference_orders.append(order)
++        host._compute_ref_logps = lambda ids, mask, keep, order, plan=None, images=None: reference_orders.append(order)
+         host._orders_rows_by_length = deal
+         results[deal] = build(host, episodes)
+     built, dealt = forwarded
+diff --git a/tests/cpu/grpo/test_routing_replay_rollout_gate.py b/tests/cpu/grpo/test_routing_replay_rollout_gate.py
+index 9919c27e..618b9932 100644
+--- a/tests/cpu/grpo/test_routing_replay_rollout_gate.py
++++ b/tests/cpu/grpo/test_routing_replay_rollout_gate.py
+@@ -66,6 +66,7 @@ def _host():
+         ),
+         _carry_reasoning=False,
+         _rows_over_cap=0,
++        _image_rows=None,
+         _warned_once=set(),
+         _is_correction=False,
+         _tokenizer=types.SimpleNamespace(model_max_length=4096),
+diff --git a/tests/cpu/grpo/test_score_centering_wire.py b/tests/cpu/grpo/test_score_centering_wire.py
+index 45e2c9ab..a9616591 100644
+--- a/tests/cpu/grpo/test_score_centering_wire.py
++++ b/tests/cpu/grpo/test_score_centering_wire.py
+@@ -143,6 +143,7 @@ def test_a_per_turn_row_carries_its_messages_candidates_and_a_missing_capture_is
+         ),
+         _carry_reasoning=False,
+         _rows_over_cap=0,
++        _image_rows=None,
+         _batch_errors=BatchBuildFence(),
+         model=types.SimpleNamespace(config=types.SimpleNamespace(max_position_embeddings=131072)),
+     )
+diff --git a/tests/cpu/grpo/test_token_id_training.py b/tests/cpu/grpo/test_token_id_training.py
+index 4f4b6ea8..ba5edc3d 100644
+--- a/tests/cpu/grpo/test_token_id_training.py
++++ b/tests/cpu/grpo/test_token_id_training.py
+@@ -174,6 +174,7 @@ def _make_trainer_stub(tok):
+         ),
+         _rollout_env=engine_view_env(False),
+         _rows_over_cap=0,
++        _image_rows=None,
+     )
+     # gpt-oss ships model_max_length as the unset sentinel, so _context_limit falls back to the config.
+     stub.model = types.SimpleNamespace(config=types.SimpleNamespace(max_position_embeddings=131072))
+@@ -206,6 +207,7 @@ def test_per_turn_prompt_uses_engine_ids_verbatim():
+         ),
+         _rollout_env=engine_view_env(False),
+         _rows_over_cap=0,
++        _image_rows=None,
+     )
+     stub.model = types.SimpleNamespace(config=types.SimpleNamespace(max_position_embeddings=131072))
+ 
+@@ -385,6 +387,7 @@ def _turns_stub():
+         ),
+         _rollout_env=engine_view_env(False),
+         _rows_over_cap=0,
++        _image_rows=None,
+     )
+     stub._render_messages_to_ids = lambda *a, **k: [1, 2, 3]
+     stub._context_limit = lambda: 10**9
+@@ -406,7 +409,7 @@ def test_old_logps_aligned_1to1_with_sampled_ids():
+     rows = _turns_stub()._tokenize_trajectory_turns(RolloutResult(prompt="q", trajectory=traj))
+ 
+     assert len(rows) == 2
+-    for (_, comp, mask, old, _routing, _negative_only, _candidates), ids, lps in zip(
++    for (_, comp, mask, old, _routing, _negative_only, _candidates, _images), ids, lps in zip(
+         rows, [[10, 11, 12], [20, 21]], [[-0.1, -0.2, -0.3], [-0.4, -0.5]], strict=True
+     ):
+         assert comp.tolist() == ids
+@@ -434,6 +437,7 @@ def test_turns_path_records_context_overflow():
+     stub.async_config = types.SimpleNamespace(rollout_chat_template_kwargs={}, max_train_row_tokens=None)
+     stub._rollout_env = engine_view_env(False)
+     stub._rows_over_cap = 0
++    stub._image_rows = None
+     traj = Trajectory()
+     traj.add_message(Message.user("q"))
+     traj.add_message(Message.assistant("a", token_ids=[1, 2, 3, 4, 5], token_logprobs=[-0.1] * 5))
+@@ -454,6 +458,7 @@ def _render_stub(render):
+         ),
+         _rollout_env=engine_view_env(False),
+         _rows_over_cap=0,
++        _image_rows=None,
+         eos_token_id=2,
+         pad_token_id=0,
+         _tokenizer=types.SimpleNamespace(name_or_path="stub-model"),

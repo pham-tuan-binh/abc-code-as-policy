@@ -21,7 +21,7 @@ import time
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -29,6 +29,7 @@ from starlette.concurrency import run_in_threadpool
 from .config import SpaceConfig
 from .model import ModelEndpoint, ModelUnavailable, check_public_url
 from .session import SessionLimit, SessionPool, StartSpec
+from .static import Static, data_cache, precompress, web_cache
 
 logger = logging.getLogger(__name__)
 _COOKIE = "abc_client"
@@ -141,6 +142,26 @@ def fetch_recordings(cfg: SpaceConfig) -> SpaceConfig:
         else f"https://huggingface.co/datasets/{repo}/resolve/{revision or 'main'}"
     )
     return dataclasses.replace(cfg, data=local, data_url=cfg.data_url or url)
+
+
+def first_view(cfg: SpaceConfig, wanted: str) -> list[str]:
+    """The files the page fetches to show an episode: the one asked for, else the first of the index."""
+    try:
+        episodes = json.loads((cfg.data / "index.json").read_text())["episodes"]
+        rec = next((e for e in episodes if e["id"] == wanted), episodes[0])
+        ep = json.loads((cfg.data / rec["path"] / "episode.json").read_text())
+        spec = json.loads((cfg.data / ep["scene"] / "scene.json").read_text())
+    except (OSError, ValueError, KeyError, IndexError):
+        return []
+    assets = {m["file"] for m in spec["meshes"].values()}
+    assets |= {m["texture"] for m in spec["materials"].values() if m.get("texture")}
+    return [
+        f"./data/{rec['path']}/episode.json",
+        f"./data/{rec['path']}/{ep['timeline']['file']}",
+        f"./data/{ep['scene']}/scene.json",
+        f"./data/{ep['scene']}/{spec['twin']}",
+        *sorted(f"./data/assets/{a}" for a in assets),
+    ]
 
 
 def build_app(cfg: SpaceConfig | None = None) -> FastAPI:
@@ -284,11 +305,17 @@ def build_app(cfg: SpaceConfig | None = None) -> FastAPI:
     if pool is not None:
         app.mount("/live", StaticFiles(directory=cfg.workdir), name="live")
     if cfg.data.is_dir():
-        app.mount("/data", StaticFiles(directory=cfg.data), name="data")
+        precompress(cfg.data)
+        app.mount("/data", Static(cfg.data, data_cache), name="data")
 
     @app.get("/")
-    def index() -> FileResponse:
-        return FileResponse(cfg.web / "index.html")
+    def index(request: Request) -> HTMLResponse:
+        """The page, told which files its first episode needs so it starts them all at once."""
+        q = request.query_params
+        first = [] if "live" in q or "data" in q else first_view(cfg, q.get("r", ""))
+        told = f"<head>\n<script>window.FIRST = {json.dumps(first).replace('<', chr(92) + 'u003c')};</script>"
+        html = (cfg.web / "index.html").read_text().replace("<head>", told, 1)
+        return HTMLResponse(html, headers={"cache-control": "no-cache"})
 
     @app.get("/WRITEUP.md")
     def writeup() -> FileResponse:
@@ -296,7 +323,8 @@ def build_app(cfg: SpaceConfig | None = None) -> FastAPI:
             cfg.web.parent / "WRITEUP.md", media_type="text/markdown; charset=utf-8"
         )
 
-    app.mount("/", StaticFiles(directory=cfg.web), name="web")
+    precompress(cfg.web)
+    app.mount("/", Static(cfg.web, web_cache), name="web")
     return app
 
 

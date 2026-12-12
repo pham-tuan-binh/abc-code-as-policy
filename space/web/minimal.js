@@ -400,13 +400,10 @@ $("reset").onclick = async () => {
 async function start() {
   Object.assign(state, { phase: "Loading" });
   say();
-  state.config = await loadConfig();
+  const index = new Recordings({}).index().catch((e) => { state.error = ["No episodes", e.message]; return []; });
+  state.config = await loadConfig();  // the index downloads meanwhile
   menu.live = Boolean(state.config.live);
-  try {
-    state.index = await recordings().index();
-  } catch (e) {
-    state.error = ["No episodes", e.message];
-  }
+  state.index = await index;
   state.phase = "";
   const wanted = state.index.find((e) => e.id === params.get("r")) || state.index[0];
   if (params.has("live") && menu.live) await openLive();

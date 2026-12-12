@@ -9,11 +9,10 @@ import loadMujoco from "./vendor/mujoco/mujoco.js";
 // MuJoCo lights and shades colours as given and writes them out without gamma; so does this view.
 THREE.ColorManagement.enabled = false;
 
-let mujocoModule = null;
-export async function loadEngine() {
-  if (!mujocoModule) mujocoModule = await loadMujoco();
-  return mujocoModule;
-}
+// The engine is 8.7 MB of WebAssembly: its download starts with this module, not with the first scene.
+const engine = loadMujoco();
+engine.catch(() => {});  // whoever awaits loadEngine() reports the failure
+export const loadEngine = () => engine;
 
 async function fetchBytes(url, onBytes) {
   const res = await fetch(url);
@@ -98,7 +97,6 @@ function material(geom, scene, textures) {
 // One loaded scene: the twin in MuJoCo, one three.js object per visible geom.
 export class Scene {
   static async load(base, assetsBase, progress) {
-    const mj = await loadEngine();
     const spec = await (await fetch(`${base}/scene.json`)).json();
     const files = [`${base}/${spec.twin}`,
       ...Object.values(spec.meshes).map((m) => `${assetsBase}/${m.file}`),
@@ -106,16 +104,13 @@ export class Scene {
     let done = 0, bytes = 0;
     const tick = (n) => { bytes += n; progress({ done, total: files.length, bytes }); };
     const fileDone = () => { done += 1; progress({ done, total: files.length, bytes }); };
-    const twinBytes = await fetchBytes(files[0], tick); fileDone();
-    const vfs = new mj.MjVFS();
-    vfs.addBuffer("twin.mjb", twinBytes);
-    const model = mj.MjModel.from_binary_path("twin.mjb", vfs);
-    vfs.delete();
-    const data = new mj.MjData(model);
     const meshes = new Map();
     const textures = new Map();
     const loader = new THREE.TextureLoader();
-    await Promise.all([
+    // The engine, the twin and every asset download side by side.
+    const [mj, twinBytes] = await Promise.all([
+      loadEngine(),
+      fetchBytes(files[0], tick).then((b) => { fileDone(); return b; }),
       ...Object.entries(spec.meshes).map(async ([id, m]) => {
         const raw = await gunzip(await fetchBytes(`${assetsBase}/${m.file}`, tick));
         meshes.set(id, meshGeometry(raw, m.layout));
@@ -130,6 +125,11 @@ export class Scene {
         fileDone();
       }),
     ]);
+    const vfs = new mj.MjVFS();
+    vfs.addBuffer("twin.mjb", twinBytes);
+    const model = mj.MjModel.from_binary_path("twin.mjb", vfs);
+    vfs.delete();
+    const data = new mj.MjData(model);
     return new Scene(mj, spec, model, data, meshes, textures, bytes);
   }
 

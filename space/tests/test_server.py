@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -24,7 +25,7 @@ def client(tmp_path: Path):
     )
     web = tmp_path / "web"
     web.mkdir()
-    (web / "index.html").write_text("<!doctype html><title>t</title>")
+    (web / "index.html").write_text("<!doctype html><head><title>t</title></head>")
     cfg = SpaceConfig(
         data=tmp_path / "data",
         web=web,
@@ -70,7 +71,48 @@ def test_a_new_session_replaces_the_browsers_old_one(client) -> None:
 
 def test_a_visitors_endpoint_must_be_public(client) -> None:
     """A visitor's own endpoint is used for the turn; one on this host or a private network is refused."""
-    sid = client.post("/api/sessions", json={"task": "put_relative.reach", "seed": 4321}).json()["id"]
-    for url in ("http://127.0.0.1:9/v1", "http://10.0.0.5:8000/v1", "http://169.254.169.254/v1", "file:///etc/passwd"):
-        r = client.post(f"/api/sessions/{sid}/model", json={"base_url": url, "model": "m", "api_key": "k"})
+    sid = client.post("/api/sessions", json={"task": "put_relative.reach", "seed": 4321}).json()[
+        "id"
+    ]
+    for url in (
+        "http://127.0.0.1:9/v1",
+        "http://10.0.0.5:8000/v1",
+        "http://169.254.169.254/v1",
+        "file:///etc/passwd",
+    ):
+        r = client.post(
+            f"/api/sessions/{sid}/model", json={"base_url": url, "model": "m", "api_key": "k"}
+        )
         assert r.status_code == 503, (url, r.status_code)
+
+
+def test_the_page_is_told_its_first_episodes_files(client, tmp_path: Path) -> None:
+    assert "window.FIRST = [];" in client.get("/").text  # no recordings here
+    data = tmp_path / "data"
+    (data / "episodes/a").mkdir(parents=True)
+    (data / "scenes/k").mkdir(parents=True)
+    (data / "index.json").write_text(json.dumps({"episodes": [{"id": "a", "path": "episodes/a"}]}))
+    (data / "episodes/a/episode.json").write_text(
+        json.dumps({"scene": "scenes/k", "timeline": {"file": "timeline.bin.gz"}})
+    )
+    (data / "scenes/k/scene.json").write_text(
+        json.dumps(
+            {
+                "twin": "twin.mjb",
+                "meshes": {"m": {"file": "1.bin.gz"}},
+                "materials": {"x": {"texture": "2.jpg"}, "y": {}},
+            }
+        )
+    )
+    first = json.loads(
+        client.get("/?r=unknown").text.split("window.FIRST = ")[1].split(";</script>")[0]
+    )
+    assert first == [
+        "./data/episodes/a/episode.json",
+        "./data/episodes/a/timeline.bin.gz",
+        "./data/scenes/k/scene.json",
+        "./data/scenes/k/twin.mjb",
+        "./data/assets/1.bin.gz",
+        "./data/assets/2.jpg",
+    ]
+    assert "window.FIRST = [];" in client.get("/?live").text

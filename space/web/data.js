@@ -56,7 +56,6 @@ export class Recordings {
         this.scenes.set(sceneUrl, Scene.load(sceneUrl, `${DATA}/assets`, (p) =>
           progress("Loading the scene", 0.05 + 0.8 * (p.done / p.total), `${p.done} of ${p.total} files · ${fmtBytes(p.bytes)}`)));
       }
-      const scene = await this.scenes.get(sceneUrl);
       const tlUrl = `${base}/${ep.timeline.file}`;
       if (!this.timelines.has(tlUrl)) {
         let got = 0;
@@ -65,7 +64,8 @@ export class Recordings {
           progress("Loading the state timeline", 0.85 + 0.15 * Math.min(1, got / (ep.bytes?.timeline || 1)), fmtBytes(got));
         }));
       }
-      const timeline = await this.timelines.get(tlUrl);
+      // The scene and the timeline download side by side.
+      const [scene, timeline] = await Promise.all([this.scenes.get(sceneUrl), this.timelines.get(tlUrl)]);
       return { rec, ep, scene, timeline, base: this.config.data_url ? `${this.config.data_url}/${rec.path}` : base };
     } catch (e) {
       this.episodes.delete(rec.id);  // a later try starts over

@@ -52,6 +52,8 @@ WORKDIR /home/user/app
 COPY --chown=user space/web_vendor.py space/web_vendor.py
 RUN python space/web_vendor.py space/web
 COPY --chown=user . .
+# A gzip copy of the viewer's text and WebAssembly, so the server need not write them at each start.
+RUN python -c "from pathlib import Path; from abc_space.static import precompress; precompress(Path('space/web'))"
 
 EXPOSE 7860
 CMD ["python", "-m", "abc_space.server"]

@@ -18,7 +18,7 @@ git clone https://github.com/pham-tuan-binh/abc-code-as-policy abc-halo
 git apply abc-halo/patches/halo.patch
 ```
 
-- **The commit** is the one on Halo's `competition` branch that our work started from (Halo 1.3.0). The tasks
+- **The commit** is the one on Halo's `competition` branch that our code is based on (Halo 1.3.0). The tasks
   install `whitehalo==1.3.0`, which pulls Halo's training image `hopper-1.3.0` and its vLLM image `vllm-0.32.0`;
   the checkout is mounted over the image's own Halo, so the patch takes effect there.
 - **The patch** is every change we made to Halo's own files: 28 files, 1,384 lines added. It lets environmental
@@ -29,7 +29,7 @@ git apply abc-halo/patches/halo.patch
 - The Docker image of the README does the same without git: it downloads Halo's source at that commit and applies
   the patch (`Dockerfile`).
 
-Then, on a CPU machine:
+Then, on a CPU machine (Halo's `pyproject.toml` requires uv 0.10.5 or newer):
 
 ```bash
 python abc-halo/run.py setup --assets --halo-cpu   # uv workspace, a CPU Halo venv, ABC-Sim and its assets
@@ -154,8 +154,11 @@ request must contain. To serve the published weights on your own GPU, use the `m
 This repository is a snapshot of the code that ran; the runs themselves were made from the competition repository
 (a fork of Halo with this code at `abc-halo/`). After the move:
 
-- Run here: the four setup commands above with public Halo (the patch applies cleanly and the patched tree is
-  identical to the one our runs used), `uv sync` and `uv run pytest`, and the Docker image with its tests.
-- Not rerun from this repository: `run.py setup --halo-cpu`, `run.py smoke`, the dataset generation, the three
-  training stages, the judged, fixed-rows and general evals, and the serving task. None of them was changed by the
-  move, but none was started again: they need the GPUs and buckets above.
+- Run here, in a fresh clone of public Halo with this repository as `abc-halo/`: the four setup commands above (the
+  patch applies cleanly and the patched tree is identical to the one our runs used), `run.py setup --assets
+  --halo-cpu`, `run.py smoke` (every stage exits 0; its stub model scores 0, as it should) and the tests: 586 pass
+  with `uv run pytest`, and 631 with Halo importable (`.venv-halo/bin/python -m pytest`, after installing pytest
+  into that venv). Also the Docker image with its 26 tests.
+- Not rerun from this repository: the dataset generation, the three training stages, the judged, fixed-rows and
+  general evals, and the serving task. None of them was changed by the move, but none was started again: they need
+  the GPUs and buckets above.

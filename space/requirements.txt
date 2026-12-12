@@ -1,9 +1,9 @@
-# Every package the Space image installs, pinned (the CPU torch wheel from PyTorch's index): Halo's own
-# versions where it pins them (halo-private/uv.lock), abc-halo's for the simulator (abc-halo/uv.lock), and
-# FastAPI/uvicorn for the server. No UI framework: the viewer is static HTML and JavaScript.
-# Halo is imported, not installed: build.py vendors it, so its heavy optional stack (CUDA kernels,
-# flash-attention, deepspeed) never enters the image. ray, mcp, ddgs, trl and triton are here only
-# because importing halo.environments imports them.
+# Every package the image installs, pinned (the CPU torch wheel from PyTorch's index): Halo's own versions where
+# it pins them (Halo's uv.lock), this repository's for the simulator (uv.lock), and FastAPI/uvicorn for the
+# server. No UI framework: the viewer is static HTML and JavaScript.
+# Halo is imported from its source tree, not installed (Dockerfile), so its heavy optional stack (CUDA kernels,
+# flash-attention, deepspeed) never enters the image. ray, mcp, ddgs, trl and triton are here only because
+# importing halo.environments imports them.
 --extra-index-url https://download.pytorch.org/whl/cpu
 absl-py==2.5.1
 accelerate==1.11.0

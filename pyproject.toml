@@ -10,7 +10,7 @@ dev = ["pytest>=8", "ruff>=0.6"]
 
 [tool.uv]
 package = false
-# The versions the Halo training image ships (halo-private/uv.lock), so CPU tests run what the actors run.
+# The versions the Halo training image ships (Halo's uv.lock), so CPU tests run what the actors run.
 constraint-dependencies = ["numpy==2.4.6", "pillow==13.0.0", "scipy==1.17.1"]
 
 [tool.uv.workspace]

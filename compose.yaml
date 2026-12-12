@@ -1,0 +1,47 @@
+# docker compose pull                 fetch the prebuilt image (or `docker compose up -d --build` to build it from this checkout)
+# docker compose up -d                the page on http://localhost:7860: recorded episodes and the live simulator, CPU only
+# docker compose --profile gpu up -d  also serve the model on this machine's GPU (needs this checkout for templates/)
+# docker compose logs -f              watch it          docker compose down      stop it
+#
+# `app` needs no GPU: recorded episodes replay in the browser and the scripted teacher plays live. Its model player
+# calls ABC_SPACE_BASE_URL, by default the `model` service, which runs only under the `gpu` profile. To use another
+# endpoint or change limits, set the variables in .env (.env.example) or in a compose.override.yaml next to this
+# file; compose merges it in automatically.
+services:
+  app:
+    build: .
+    image: ghcr.io/pham-tuan-binh/abc-code-as-policy:latest
+    ports: ["7860:7860"]
+    restart: unless-stopped
+    environment:
+      # The recordings: downloaded at start from the public dataset, at the revision this page was checked with.
+      ABC_SPACE_DATA_REPO: ${ABC_SPACE_DATA_REPO:-binhpham/abc-code-as-policy-recordings@5ad78c66faa42a21876484dd9ce120b390d3593a}
+      ABC_SPACE_BASE_URL: ${ABC_SPACE_BASE_URL:-http://model:8000/v1}
+      ABC_SPACE_MODEL: ${ABC_SPACE_MODEL:-abc-code-as-policy}
+      ABC_SPACE_API_KEY: ${ABC_SPACE_API_KEY:-}
+
+  # The final model as an OpenAI-compatible endpoint, served the way our evals serve it: Halo's vLLM 0.32.0 image,
+  # our chat template (reasoning off), a 65,536-token context and at most 24 images per request. One 80 GB GPU.
+  model:
+    profiles: [gpu]
+    image: public.ecr.aws/whitecircle/halo:vllm-0.32.0
+    command: ["binhpham/gemma-4-26B-A4B-abc-code-as-policy",
+              "--served-model-name", "abc-code-as-policy",
+              "--chat-template", "/templates/gemma4-image-nothink.jinja",
+              "--max-model-len", "65536", "--limit-mm-per-prompt.image", "24",
+              "--gpu-memory-utilization", "0.90", "--moe-backend", "triton",
+              "--enable-prefix-caching", "--dtype", "auto"]
+    ports: ["127.0.0.1:8000:8000"]  # this machine only; `app` reaches it over the compose network
+    ipc: host
+    restart: unless-stopped
+    volumes:
+      - ./templates:/templates:ro
+      - abc-code-as-policy-cache:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: all, capabilities: [gpu]}]
+
+volumes:
+  abc-code-as-policy-cache:
+    name: abc-code-as-policy-cache  # the 52 GB of model weights survive restarts

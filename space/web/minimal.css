@@ -21,6 +21,9 @@ main {
 .row { display: flex; flex: none; align-items: center; gap: 8px; min-width: 0; }
 /* The state, in a box the buttons' height and shape, taking the rest of the row. */
 .state { display: flex; flex: 1; align-items: center; gap: 8px; height: 40px; min-width: 0; padding: 0 12px; border: 1px solid var(--line); background: var(--stage); color: var(--muted); }
+/* A load whose size is known: a line along the lower edge, as far as it is. */
+.state { position: relative; }
+.state::after { content: ""; position: absolute; left: -1px; bottom: -1px; height: 2px; width: calc(var(--progress, 0) * (100% + 2px)); background: var(--accent); transition: width 0.25s ease-out; }
 .state span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .state.run { color: var(--accent-fg); } .state.ok { color: var(--ok); } .state.bad { color: var(--bad); }
 .state svg.turning { animation: turn 1s linear infinite; }
@@ -29,7 +32,7 @@ main {
 
 /* The replay's episode picker, the panel's top row: the episode on screen (its title, who wrote its replies,
    green or red by how it ended) in a control that opens the list of all of them over the panel. */
-.picker { flex: none; }
+.picker { flex: none; min-height: 40px; }  /* its height before the list arrives */
 .picker button, .picker li { display: flex; align-items: center; gap: var(--gap); height: 40px; padding: 0 12px; cursor: pointer; }
 .picker button { width: 100%; text-align: left; }
 .picker .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -130,6 +133,9 @@ main {
 .camera .chip { position: absolute; left: 8px; bottom: 8px; padding: 2px 8px; background: rgba(0, 0, 0, 0.65); color: var(--fg); backdrop-filter: blur(8px); }
 .camera .none { position: absolute; inset: 0; display: grid; place-content: center; color: var(--faint); }
 .camera.on .none { display: none; }
+/* While an episode loads: the frame recorded at its start, dimmed, under the word. */
+.camera.loading .feed { background: center / cover no-repeat; opacity: 0.4; }
+.camera .none.shimmer { margin: 0; }
 .plot canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .plot-head { position: absolute; left: 12px; right: 12px; top: 8px; display: flex; align-items: center; gap: 12px; pointer-events: none; }
 .plot-head .label { color: var(--fg); white-space: nowrap; }

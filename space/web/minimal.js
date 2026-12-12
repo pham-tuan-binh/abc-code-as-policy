@@ -24,7 +24,8 @@ const state = {
   rec: null, ep: null, scene: null, timeline: null, base: "", spans: [],  // the episode on screen
   frame: 0, playing: false,
   ended: false, // at the last frame
-  phase: "",    // what is on its way, while it is: "Loading", "Starting the simulator", ...
+  phase: "",    // what is on its way, while it is: "Loading the scene", "Starting the simulator", ...
+  progress: null,  // how far a load is, 0 to 1, when that is known
   error: null,  // [what, detail] when the last thing asked for failed
 };
 const recordings = () => (state.recordings ||= new Recordings(state.config));
@@ -59,6 +60,10 @@ function say() {
   svg.innerHTML = ICONS[icon];
   svg.classList.toggle("turning", icon === "loading");
   box.lastElementChild.textContent = text;
+  // A load whose size is known fills a line along the box's lower edge.
+  box.style.setProperty("--progress", state.phase && state.progress != null ? String(state.progress) : "0");
+  $("play").disabled = !state.timeline;
+  showFeeds();
   const busy = state.mode === "live" && Boolean(state.phase);
   $("run").textContent = busy ? "Stop" : "Run";
   $("run").className = busy ? "button strong" : "button primary";
@@ -70,7 +75,7 @@ function say() {
 
 // --------------------------------------------------------------------------- the panel and the stage
 const column = new Column($("column"));
-const strip = new Strip($("track"), (t) => { pause(); seek(frameAt(state.timeline.times, t)); });
+const strip = new Strip($("track"), (t) => { if (state.timeline) { pause(); seek(frameAt(state.timeline.times, t)); } });
 const main = $("main"), stage = $("stage");
 
 // The panel's width drags, 320px to 60% of the page, and is remembered.
@@ -122,12 +127,19 @@ const stageSplit = splitter(stage, {
 setCamerasHeight(Number(storage.get("abc-camera-height")) || null);
 new ResizeObserver(() => { stageSplit.place($("cameras").offsetHeight + GAP / 2); gl.request(); }).observe($("cameras"));
 
-// A camera tile is clear over the canvas while there is a picture; otherwise it says why not.
+// A camera tile is clear over the canvas while there is a picture; otherwise it says why not. While an
+// episode loads it says so, over the frame recorded at the episode's start where that camera has one.
 function showFeeds() {
   const on = Boolean(state.scene) && !gl.failed;
+  const loading = !on && !gl.failed && Boolean(state.phase);
   for (const tile of cameras) {
+    const none = tile.querySelector(".none");
+    const first = loading && state.mode === "replay" && state.ep?.reset_images.find((im) => im.camera.startsWith(tile.dataset.camera));
     tile.classList.toggle("on", on);
-    tile.querySelector(".none").textContent = gl.failed ? "no webgl" : "no signal";
+    tile.classList.toggle("loading", loading);
+    tile.querySelector(".feed").style.backgroundImage = first ? `url("${first.url || `${state.base}/${first.path}`}")` : "";
+    none.classList.toggle("shimmer", loading);
+    none.textContent = gl.failed ? "no webgl" : loading ? "loading" : "no signal";
   }
 }
 
@@ -154,7 +166,7 @@ function show(view, frame = 0) {
 // Nothing on screen: no turns, no picture, empty plots.
 function clear() {
   pause();
-  Object.assign(state, { rec: null, ep: null, scene: null, timeline: null, spans: [], frame: 0, ended: false });
+  Object.assign(state, { rec: null, ep: null, scene: null, timeline: null, spans: [], frame: 0, ended: false, progress: null });
   gl.setScene(null);
   showFeeds();
   column.set([], false);
@@ -162,12 +174,23 @@ function clear() {
   for (const side of ["left", "right"]) plots[side].set(null, 0);
 }
 
+// Each turn's first and last frame; a turn that ran no cell sits where the one before it ended.
+function spansOf(ep) {
+  let at = 0;
+  return ep.turns.map((t) => { const span = t.frames || [at, at]; at = span[1]; return span; });
+}
+
+// An episode whose scene is still loading: its task and what the model started from, as at its first frame.
+function preview(ep, base) {
+  Object.assign(state, { ep, base, spans: spansOf(ep), frame: 0 });
+  shownKey = "";
+  showTurns();
+}
+
 // Take in the episode's turns (a live session grows) and go to a frame.
 function refresh(frame) {
   const { ep, timeline } = state;
-  // Each turn's first and last frame; a turn that ran no cell sits where the one before it ended.
-  let at = 0;
-  state.spans = ep.turns.map((t) => { const span = t.frames || [at, at]; at = span[1]; return span; });
+  state.spans = spansOf(ep);
   const T = (f) => timeline.times[Math.max(0, Math.min(timeline.n - 1, f))];
   strip.set({
     duration: timeline.times[timeline.n - 1],
@@ -242,7 +265,7 @@ async function open(id, atTime = 0) {
   if (!rec) return;
   await leaveLive();
   clear();
-  Object.assign(state, { mode: "replay", id, phase: "Loading", error: null });
+  Object.assign(state, { mode: "replay", id, phase: "Loading the episode", progress: 0, error: null });
   Object.assign(menu, { current: "episodes", episode: id });
   picker.set(state.index, id);
   $("picker").hidden = false; $("live").hidden = true; $("replay-row").hidden = false;
@@ -250,13 +273,16 @@ async function open(id, atTime = 0) {
   say();
   const mine = () => state.mode === "replay" && state.id === id;  // not once another one, or live, was opened
   try {
-    const view = await recordings().load(rec, () => {});
+    const ep = await recordings().episode(rec);
     if (!mine()) return;
-    state.phase = "";
+    preview(ep, recordings().base(rec));
+    const view = await recordings().load(rec, (phase, progress) => { if (mine()) { Object.assign(state, { phase, progress }); say(); } });
+    if (!mine()) return;
+    Object.assign(state, { phase: "", progress: null });
     show(view, frameAt(view.timeline.times, atTime));
   } catch (e) {
     if (!mine()) return;
-    Object.assign(state, { phase: "", error: ["Not loaded", e.message] });
+    Object.assign(state, { phase: "", progress: null, error: ["Not loaded", e.message] });
   }
   say();
 }

@@ -1,6 +1,6 @@
 // What both views share and none of them draws: the recordings and their caches, the lookups over an episode's
 // turns and timeline, and the client of a live session on the server.
-import { Scene, GrowingTimeline, loadTimeline } from "./engine.js";
+import { Scene, GrowingTimeline, loadEngine, loadTimeline } from "./engine.js";
 
 export const params = new URLSearchParams(location.search);
 export const DATA = (params.get("data") || "./data").replace(/\/$/, "");
@@ -39,39 +39,54 @@ export class Recordings {
 
   has(id) { return this.episodes.has(id); }
 
-  // progress(stage, fraction, detail); resolves to what a view shows.
-  async load(rec, progress) {
-    const base = `${DATA}/${rec.path}`;
-    try {
-      if (!this.episodes.has(rec.id)) {
-        this.episodes.set(rec.id, fetch(`${base}/episode.json`).then((r) => {
-          if (!r.ok) throw new Error(`episode.json: HTTP ${r.status}`);
-          return r.json();
-        }));
-      }
-      progress("Loading the recording", 0.03, "");
-      const ep = await this.episodes.get(rec.id);
-      const sceneUrl = `${DATA}/${ep.scene}`;
-      if (!this.scenes.has(sceneUrl)) {
-        this.scenes.set(sceneUrl, Scene.load(sceneUrl, `${DATA}/assets`, (p) =>
-          progress("Loading the scene", 0.05 + 0.8 * (p.done / p.total), `${p.done} of ${p.total} files · ${fmtBytes(p.bytes)}`)));
-      }
-      const tlUrl = `${base}/${ep.timeline.file}`;
-      if (!this.timelines.has(tlUrl)) {
-        let got = 0;
-        this.timelines.set(tlUrl, loadTimeline(tlUrl, ep.timeline.nq, (n) => {
-          got += n;
-          progress("Loading the state timeline", 0.85 + 0.15 * Math.min(1, got / (ep.bytes?.timeline || 1)), fmtBytes(got));
-        }));
-      }
-      // The scene and the timeline download side by side.
-      const [scene, timeline] = await Promise.all([this.scenes.get(sceneUrl), this.timelines.get(tlUrl)]);
-      return { rec, ep, scene, timeline, base: this.config.data_url ? `${this.config.data_url}/${rec.path}` : base };
-    } catch (e) {
-      this.episodes.delete(rec.id);  // a later try starts over
-      for (const [k, v] of this.scenes) v.catch(() => this.scenes.delete(k));
-      throw e;
+  // Where a recording's frames are: the Hub when the server says so, else beside the recording.
+  base(rec) { return this.config.data_url ? `${this.config.data_url}/${rec.path}` : `${DATA}/${rec.path}`; }
+
+  // The episode alone: small, so a view can show its task and first frame while the rest loads.
+  episode(rec) {
+    if (!this.episodes.has(rec.id)) {
+      const got = fetch(`${DATA}/${rec.path}/episode.json`).then((r) => {
+        if (!r.ok) throw new Error(`episode.json: HTTP ${r.status}`);
+        return r.json();
+      });
+      got.catch(() => this.episodes.delete(rec.id));  // a later try starts over
+      this.episodes.set(rec.id, got);
     }
+    return this.episodes.get(rec.id);
+  }
+
+  // progress(stage, fraction, detail); resolves to what a view shows. The engine, the scene's files and the
+  // timeline download side by side; the stage names what is still on its way, and the fraction counts the
+  // engine as much as the scene's files together (it is about half of what downloads).
+  async load(rec, progress) {
+    progress("Loading the episode", 0, "");
+    const ep = await this.episode(rec);
+    const parts = { done: 0, total: 0, bytes: 0, scene: false, engine: false, timeline: false };
+    const report = () => {
+      const files = parts.scene ? 1 : parts.total ? parts.done / parts.total : 0;
+      const fraction = 0.05 + 0.95 * (0.45 * files + 0.45 * parts.engine + 0.1 * parts.timeline);
+      if (!parts.scene) progress("Loading the scene", fraction, parts.total ? `${parts.done} of ${parts.total} files · ${fmtBytes(parts.bytes)}` : "");
+      else if (!parts.engine) progress("Loading the engine", fraction, "");
+      else progress("Loading the timeline", fraction, "");
+    };
+    const part = (promise, name) => promise.then((v) => { parts[name] = true; report(); return v; });
+    const sceneUrl = `${DATA}/${ep.scene}`;
+    if (!this.scenes.has(sceneUrl)) {
+      const got = Scene.load(sceneUrl, `${DATA}/assets`, (p) => { Object.assign(parts, p); report(); });
+      got.catch(() => this.scenes.delete(sceneUrl));
+      this.scenes.set(sceneUrl, got);
+    }
+    const tlUrl = `${DATA}/${rec.path}/${ep.timeline.file}`;
+    if (!this.timelines.has(tlUrl)) {
+      const got = loadTimeline(tlUrl, ep.timeline.nq, () => {});
+      got.catch(() => this.timelines.delete(tlUrl));
+      this.timelines.set(tlUrl, got);
+    }
+    report();
+    const [scene, timeline] = await Promise.all([
+      part(this.scenes.get(sceneUrl), "scene"), part(this.timelines.get(tlUrl), "timeline"), part(loadEngine(), "engine"),
+    ]);
+    return { rec, ep, scene, timeline, base: this.base(rec) };
   }
 }
 

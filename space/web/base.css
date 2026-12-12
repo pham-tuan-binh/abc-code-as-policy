@@ -1,0 +1,94 @@
+/* Shared by every page: the tokens, the two fonts, the label, the 40px controls, the header and its menu.
+   Near-black, square corners, 1px lines, Inter for text, JetBrains Mono for code, labels and numbers. */
+@font-face {
+  font-family: "Inter Variable"; font-style: normal; font-display: swap; font-weight: 100 900;
+  src: url("./vendor/fonts/inter-latin-wght-normal.woff2") format("woff2-variations");
+}
+@font-face {
+  font-family: "JetBrains Mono Variable"; font-style: normal; font-display: swap; font-weight: 100 800;
+  src: url("./vendor/fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2-variations");
+}
+
+:root {
+  --app: #000000;      /* the page and code */
+  --stage: #0d0d0d;    /* panels, tiles, the state box, inputs */
+  --raised: #171717;   /* the task, a hovered row */
+  --raised2: #212121;  /* buttons, inline code */
+  --line: #1c1c1c;     /* every border, 1px */
+  --fg: #cccccc;
+  --strong: #ffffff;
+  --muted: #939090;
+  --faint: #646363;
+  --accent: #186add;   /* fills the primary action */
+  --accent-fg: #5a81ff; /* accent text on the dark */
+  --accent-soft: rgba(24, 106, 221, 0.2);
+  --ok: #00b266;
+  --warn: #d6a13d;
+  --bad: #ff5474;
+  --left: #4676ff;
+  --right: #e8964e;
+  --gap: 12px;         /* the one spacing step */
+  --sans: "Inter Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--app); color: var(--fg); font: 13px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
+button, select, input, textarea { font: inherit; color: inherit; }
+[hidden] { display: none !important; }
+::selection { background: rgba(24, 106, 221, 0.35); }
+:where(button, a, input, select, textarea, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* A label: small mono capitals, spaced out. */
+.label { font-family: var(--mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.14em; }
+
+/* Every control is 40px tall. A button has a fill and a line; the primary one the accent fill. */
+.button {
+  display: inline-flex; align-items: center; justify-content: center; flex: none; height: 40px; padding: 0 16px;
+  border: 1px solid var(--line); border-radius: 0; background: var(--raised2); color: var(--fg); cursor: pointer;
+  font-family: var(--mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.14em; white-space: nowrap;
+}
+.button:hover { background: var(--line); color: var(--strong); }
+.button.square { width: 40px; padding: 0; }
+.button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.button.primary:hover { background: var(--accent); filter: brightness(1.1); }
+.button.strong { color: var(--strong); font-weight: 600; }
+.button:disabled { opacity: 0.4; cursor: default; }
+.button svg, .state svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.field {
+  height: 40px; min-width: 0; padding: 0 12px; border: 1px solid var(--line); border-radius: 0; background: var(--stage);
+  color: var(--fg); font-size: 13px; outline: none;
+}
+.field::placeholder { color: var(--faint); }
+.field:focus, .field:focus-visible { border-color: var(--accent); outline: none; }
+.field:disabled { opacity: 0.5; }
+select.field {
+  appearance: none; -webkit-appearance: none; padding-right: 32px; cursor: pointer; text-overflow: ellipsis;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23939090' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 10px center; background-size: 16px;
+}
+
+/* Python, lightly. */
+.tok-kw { color: #c792ea; } .tok-str { color: #a5d6a7; } .tok-num { color: #f2b880; } .tok-com { color: #6b737c; } .tok-fn { color: #82b1ff; }
+
+/* ------------------------------------------------------------------ the header and its menu */
+/* 56px on the page's black, no line under it. The menu button's left edge lines up with the panel's content
+   (the page's edge, the panel's border and its padding); the title follows one step after it. */
+.site { height: 56px; flex: none; display: flex; align-items: center; gap: var(--gap); padding: 0 calc(2 * var(--gap) + 1px); }
+.site h1 { margin: 0; font-size: 15px; font-weight: 600; color: var(--strong); white-space: nowrap; }
+.scrim { position: fixed; inset: 56px 0 0 0; z-index: 40; background: rgba(0, 0, 0, 0.6); }
+.drawer {
+  position: fixed; top: 56px; bottom: 0; left: 0; z-index: 41; width: 320px; padding: var(--gap); overflow-y: auto;
+  background: var(--stage); border-right: 1px solid var(--line);
+  transform: translateX(-100%); visibility: hidden; transition: transform 0.15s ease-out, visibility 0s 0.15s;
+}
+.drawer.open { transform: none; visibility: visible; transition: transform 0.15s ease-out; }
+@media (prefers-reduced-motion: reduce) { .drawer, .drawer.open { transition: none; } }
+/* The menu's items: 40px rows that go to a view or a page; the current one in the accent, with a bar. */
+.drawer .item { position: relative; display: flex; align-items: center; height: 40px; padding: 0 var(--gap); color: var(--fg); font-size: 13px; text-decoration: none; }
+.drawer .item:hover { background: var(--raised); }
+.drawer .item.current { color: var(--accent-fg); }
+.drawer .item.current::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--accent); }
+.drawer .item[aria-disabled="true"] { color: var(--faint); cursor: default; }
+.drawer .item[aria-disabled="true"]:hover { background: none; }

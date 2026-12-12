@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A chronicle of post-training robot-use VLM: writeup</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect width=%2716%27 height=%2716%27 fill=%27%23186add%27/%3E%3C/svg%3E">
+<link rel="stylesheet" href="./base.css">
+<style>
+  /* A reading page: prose in a column at most 720px wide, centred under the header; tables may be wider. */
+  body { display: flex; flex-direction: column; }
+  .page { flex: 1; min-height: 0; overflow-y: auto; padding: 24px var(--gap) 96px; }
+  .doc { max-width: 720px; margin: 0 auto; font-size: 15px; line-height: 1.7; }
+  .doc > * { margin: 0 0 16px; }
+  .doc h1 { margin-bottom: 12px; font-size: 28px; line-height: 1.25; font-weight: 600; color: var(--strong); }
+  .doc h2 { margin: 40px 0 12px; font-size: 18px; font-weight: 600; color: var(--strong); }
+  .doc h3 { margin-bottom: 12px; font-size: 15px; font-weight: 600; color: var(--strong); }
+  .doc a { color: var(--accent-fg); text-decoration: none; } .doc a:hover { text-decoration: underline; }
+  .doc strong { font-weight: 600; color: var(--strong); }
+  .doc code { padding: 1px 4px; background: var(--raised2); color: var(--strong); font-family: var(--mono); font-size: 0.85em; }
+  .doc pre { padding: 10px 12px; overflow-x: auto; border: 1px solid var(--line); background: var(--app); font: 12px/1.625 var(--mono); }
+  .doc pre code { padding: 0; background: none; color: var(--fg); font-size: inherit; }
+  .doc ul, .doc ol { padding-left: 20px; } .doc li::marker { color: var(--faint); } .doc li + li { margin-top: 4px; }
+  .doc blockquote { padding-left: var(--gap); border-left: 2px solid var(--line); color: var(--muted); }
+  .doc blockquote > :last-child, .doc li > :last-child { margin-bottom: 0; }
+  .doc img, .doc video { display: block; max-width: 100%; border: 1px solid var(--line); }
+  .doc table { display: block; width: max-content; max-width: min(960px, calc(100vw - 2 * var(--gap))); overflow-x: auto; border-collapse: collapse; font-size: 13px; }
+  .doc th { padding: 8px 24px 8px 0; text-align: left; font: 400 11px var(--mono); text-transform: uppercase; letter-spacing: 0.14em; color: var(--muted); }
+  .doc td { padding: 8px 24px 8px 0; border-top: 1px solid var(--line); }
+  .doc td.number, .doc th.number { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .doc .note { color: var(--faint); }
+  .doc .note.bad { color: var(--bad); }
+</style>
+</head>
+<body>
+<header class="site" id="site"></header>
+<div class="page"><main class="doc" id="doc"><p class="label note">Loading</p></main></div>
+<script type="module">
+  import { marked } from "./vendor/marked/marked.esm.js";
+  import { mountShell } from "./shell.js";
+  import { code } from "./text.js";
+
+  // The shared menu; it offers the live simulator when the Space runs one.
+  const menu = { current: "chronicle", live: false };
+  mountShell(document.getElementById("site"), menu);
+  fetch("./api/config").then((r) => r.json()).then((config) => { menu.live = Boolean(config.live); }).catch(() => {});
+
+  const doc = document.getElementById("doc");
+  try {
+    const res = await fetch("./WRITEUP.md");
+    if (!res.ok) throw new Error(`WRITEUP.md: HTTP ${res.status}`);
+    doc.innerHTML = marked.parse((await res.text()).replace(/<!--[\s\S]*?-->/g, ""));
+    for (const block of doc.querySelectorAll("pre code.language-python, pre code.language-py")) block.innerHTML = code(block.textContent);
+    // Numbers sit in mono, right-aligned, under their header.
+    for (const table of doc.querySelectorAll("table")) {
+      for (const row of table.rows) {
+        [...row.cells].forEach((cell, i) => {
+          const numeric = [...table.tBodies[0].rows].every((r) => /^[\s\d.,%+\-–×x]*$/.test(r.cells[i]?.textContent ?? ""));
+          cell.classList.toggle("number", numeric);
+        });
+      }
+    }
+    // A section without text yet says so, instead of showing a bare heading.
+    for (const h of doc.querySelectorAll("h2")) {
+      const next = h.nextElementSibling;
+      if (!next || /^H[12]$/.test(next.tagName)) h.insertAdjacentHTML("afterend", '<p class="label note">To be written</p>');
+    }
+  } catch (e) {
+    doc.innerHTML = `<p class="note bad">Could not load the writeup: ${e.message}</p>`;
+  }
+</script>
+</body>
+</html>

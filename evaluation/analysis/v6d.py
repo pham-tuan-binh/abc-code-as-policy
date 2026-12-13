@@ -24,7 +24,9 @@ from pathlib import Path
 
 import numpy as np
 
-_spec = importlib.util.spec_from_file_location("cmp", Path(__file__).resolve().parent / "compare.py")
+_spec = importlib.util.spec_from_file_location(
+    "cmp", Path(__file__).resolve().parent / "compare.py"
+)
 cmp = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cmp)
 R = cmp.R
@@ -39,10 +41,15 @@ _DONE = re.compile(r"\bdone\(")
 def runs(v6d_step: int, v6c_step: int) -> dict:
     rr = cmp.runs(v6c_step)
     d = R / "gemma-v6d/abc-gv6d/eval"
-    return {"w1": rr["w1"], "v6c": rr["v6c"],
-            "v6d": {"std": {s: d / f"step{v6d_step}" / s for s in SUITES},
-                    "dep7": {s: d / f"step{v6d_step}-deploy7" / s for s in SUITES},
-                    "dep20": {s: d / f"step{v6d_step}-deploy20" / s for s in SUITES}}}
+    return {
+        "w1": rr["w1"],
+        "v6c": rr["v6c"],
+        "v6d": {
+            "std": {s: d / f"step{v6d_step}" / s for s in SUITES},
+            "dep7": {s: d / f"step{v6d_step}-deploy7" / s for s in SUITES},
+            "dep20": {s: d / f"step{v6d_step}-deploy20" / s for s in SUITES},
+        },
+    }
 
 
 def compare(data: dict, metric, rng: random.Random, order=NAMES, pairs=PAIRS) -> dict:
@@ -63,8 +70,15 @@ def compare(data: dict, metric, rng: random.Random, order=NAMES, pairs=PAIRS) ->
             if f"{a}-{b}" in diffs:
                 diffs[f"{a}-{b}"].append(vals[a] - vals[b])
     ci = lambda v: [float(np.nanpercentile(v, 2.5)), float(np.nanpercentile(v, 97.5))]  # noqa: E731
-    return {"keys": len(keys), "value": flat, "ci": {n: ci(draws[n]) for n in names},
-            "diff": {k: {"delta": flat[k.split("-")[0]] - flat[k.split("-")[1]], "ci": ci(v)} for k, v in diffs.items()}}
+    return {
+        "keys": len(keys),
+        "value": flat,
+        "ci": {n: ci(draws[n]) for n in names},
+        "diff": {
+            k: {"delta": flat[k.split("-")[0]] - flat[k.split("-")[1]], "ci": ci(v)}
+            for k, v in diffs.items()
+        },
+    }
 
 
 def _text(content) -> str:
@@ -87,7 +101,11 @@ def assert_turns(trs: list[dict]) -> dict:
         acts = [i for i, m in enumerate(msgs) if m["role"] == "assistant"]
         for j, i in enumerate(acts):
             turns += 1
-            res = _text(msgs[i + 1]["content"]) if i + 1 < len(msgs) and msgs[i + 1]["role"] != "assistant" else ""
+            res = (
+                _text(msgs[i + 1]["content"])
+                if i + 1 < len(msgs) and msgs[i + 1]["role"] != "assistant"
+                else ""
+            )
             if "AssertionError" not in res:
                 continue
             asserts += 1
@@ -105,8 +123,13 @@ def assert_turns(trs: list[dict]) -> dict:
                 after["changed cell, still asserts"] += 1
             else:
                 after["changed cell, no assert"] += 1
-    return {"trajectories": len(trs), "turns": turns, "assert_error_turns": asserts,
-            "share": asserts / turns if turns else float("nan"), "next_turn": dict(after)}
+    return {
+        "trajectories": len(trs),
+        "turns": turns,
+        "assert_error_turns": asserts,
+        "share": asserts / turns if turns else float("nan"),
+        "next_turn": dict(after),
+    }
 
 
 def report(rr: dict, judged: dict, names=NAMES, pairs=PAIRS) -> dict:
@@ -119,55 +142,104 @@ def report(rr: dict, judged: dict, names=NAMES, pairs=PAIRS) -> dict:
 
     def add(label, res, unit):
         out[label] = res
-        f = lambda n: (f"{res['value'][n]:.3f} [{res['ci'][n][0]:.3f}, {res['ci'][n][1]:.3f}]"  # noqa: E731
-                       if res and n in res["value"] else "-")
-        d = lambda k: (f"{res['diff'][k]['delta']:+.3f} [{res['diff'][k]['ci'][0]:+.3f}, {res['diff'][k]['ci'][1]:+.3f}]"  # noqa: E731
-                       if res and k in res["diff"] else "-")
-        rows.append(f"| {label} | {res.get('keys', '-') if res else '-'} {unit} | " + " | ".join(f(n) for n in names)
-                    + " | " + " | ".join(d(k) for k in diff_keys) + " |")
+        f = lambda n: (
+            f"{res['value'][n]:.3f} [{res['ci'][n][0]:.3f}, {res['ci'][n][1]:.3f}]"  # noqa: E731
+            if res and n in res["value"]
+            else "-"
+        )
+        d = lambda k: (
+            f"{res['diff'][k]['delta']:+.3f} [{res['diff'][k]['ci'][0]:+.3f}, {res['diff'][k]['ci'][1]:+.3f}]"  # noqa: E731
+            if res and k in res["diff"]
+            else "-"
+        )
+        rows.append(
+            f"| {label} | {res.get('keys', '-') if res else '-'} {unit} | "
+            + " | ".join(f(n) for n in names)
+            + " | "
+            + " | ".join(d(k) for k in diff_keys)
+            + " |"
+        )
 
     def cmp_(data, metric):
         return compare(data, metric, rng, names, pairs)
 
     for s_ in SUITES:
         for mode, ml in modes:
-            add(f"{cmp.SUITE_NAME[s_]}: final pass, {ml}", cmp_({n: cmp.by_row(cmp.episodes(rr[n][mode][s_]))
-                                                                for n in names}, cmp.m_pass), "rows")
+            add(
+                f"{cmp.SUITE_NAME[s_]}: final pass, {ml}",
+                cmp_({n: cmp.by_row(cmp.episodes(rr[n][mode][s_])) for n in names}, cmp.m_pass),
+                "rows",
+            )
         for mode, ml in modes[:2]:
-            add(f"{cmp.SUITE_NAME[s_]}: claim precision, {ml}", cmp_({n: cmp.by_row(cmp.episodes(rr[n][mode][s_]))
-                                                                     for n in names}, cmp.m_claim), "rows")
+            add(
+                f"{cmp.SUITE_NAME[s_]}: claim precision, {ml}",
+                cmp_({n: cmp.by_row(cmp.episodes(rr[n][mode][s_])) for n in names}, cmp.m_claim),
+                "rows",
+            )
     items = {n: cmp.judged_items(p) for n, p in judged.items() if p.exists()}
-    for label, part in (("judged eval (cap-20 contract), all 200 items", None),
-                        ("judged eval (cap-20 contract), held-out items", "fresh-heldout")):
-        add(label, cmp_({n: {k: [v] for k, v in its.items() if part is None or v["part"] == part}
-                         for n, its in items.items()}, cmp.m_pass), "items")
+    for label, part in (
+        ("judged eval (cap-20 contract), all 200 items", None),
+        ("judged eval (cap-20 contract), held-out items", "fresh-heldout"),
+    ):
+        add(
+            label,
+            cmp_(
+                {
+                    n: {k: [v] for k, v in its.items() if part is None or v["part"] == part}
+                    for n, its in items.items()
+                },
+                cmp.m_pass,
+            ),
+            "items",
+        )
     tasks = sorted({e["task"] for s_ in SUITES for e in cmp.episodes(rr["w1"]["std"][s_])})
-    print("| metric | paired on | " + " | ".join(names) + " | " + " | ".join(k.replace("-", " − ") for k in diff_keys) + " |")
+    print(
+        "| metric | paired on | "
+        + " | ".join(names)
+        + " | "
+        + " | ".join(k.replace("-", " − ") for k in diff_keys)
+        + " |"
+    )
     print("|---|---|" + "---|" * (len(names) + len(diff_keys)))
     print("\n".join(rows))
 
-    print("\n| deploy cap 20, by task | adapter | episodes | settled pass | done() claims | false claims | "
-          "bare done('Holding …') | ran all 20 turns |")
+    print(
+        "\n| deploy cap 20, by task | adapter | episodes | settled pass | done() claims | false claims | "
+        "bare done('Holding …') | ran all 20 turns |"
+    )
     print("|---|---|---|---|---|---|---|---|")
     by_task = {}
     for task in tasks:
         for n in names:
-            eps = [e for s_ in SUITES for e in cmp.episodes(rr[n]["dep20"][s_]) if e["task"] == task and not e.get("invalid")]
+            eps = [
+                e
+                for s_ in SUITES
+                for e in cmp.episodes(rr[n]["dep20"][s_])
+                if e["task"] == task and not e.get("invalid")
+            ]
             if not eps:
                 continue
             recs = [cmp.dt._record(e) for e in eps]
             hold = sum((e.get("done_message") or "").lstrip().startswith("Holding") for e in eps)
-            row = {"episodes": len(eps), "pass": sum(r["pass"] for r in recs) / len(eps),
-                   "claims": int(sum(r["claim"] for r in recs)),
-                   "false_claims": int(sum(r["claim"] and not r["pass"] for r in recs)), "holding": hold,
-                   "ran_20": sum(e.get("terminal_reason") == "turn_budget" for e in eps)}
+            row = {
+                "episodes": len(eps),
+                "pass": sum(r["pass"] for r in recs) / len(eps),
+                "claims": int(sum(r["claim"] for r in recs)),
+                "false_claims": int(sum(r["claim"] and not r["pass"] for r in recs)),
+                "holding": hold,
+                "ran_20": sum(e.get("terminal_reason") == "turn_budget" for e in eps),
+            }
             by_task[f"{task}/{n}"] = row
-            print(f"| {task} | {n} | {row['episodes']} | {row['pass']:.3f} | {row['claims']} | {row['false_claims']} | "
-                  f"{row['holding']} | {row['ran_20']} |")
+            print(
+                f"| {task} | {n} | {row['episodes']} | {row['pass']:.3f} | {row['claims']} | {row['false_claims']} | "
+                f"{row['holding']} | {row['ran_20']} |"
+            )
     out["by_task_cap20"] = by_task
 
-    print("\n| AssertionError turns (trajectory files) | adapter | trajectories | assistant turns | AssertionError turns "
-          "(share) | the next turn |")
+    print(
+        "\n| AssertionError turns (trajectory files) | adapter | trajectories | assistant turns | AssertionError turns "
+        "(share) | the next turn |"
+    )
     print("|---|---|---|---|---|---|")
     asserts = {}
     for mode, ml in modes[:2]:
@@ -177,8 +249,15 @@ def report(rr: dict, judged: dict, names=NAMES, pairs=PAIRS) -> dict:
                 continue
             r = assert_turns(trs)
             asserts[f"{mode}/{n}"] = r
-            nxt = ", ".join(f"{k} {v}" for k, v in sorted(r["next_turn"].items(), key=lambda x: -x[1])) or "-"
-            print(f"| {ml} | {n} | {r['trajectories']} | {r['turns']} | {r['assert_error_turns']} ({r['share']:.3f}) | {nxt} |")
+            nxt = (
+                ", ".join(
+                    f"{k} {v}" for k, v in sorted(r["next_turn"].items(), key=lambda x: -x[1])
+                )
+                or "-"
+            )
+            print(
+                f"| {ml} | {n} | {r['trajectories']} | {r['turns']} | {r['assert_error_turns']} ({r['share']:.3f}) | {nxt} |"
+            )
     out["assert_errors"] = asserts
     return out
 
@@ -191,8 +270,10 @@ def main() -> None:
     a = p.parse_args()
     # Judged eval, seed 1, 200 items, on the cap-20 default contract (configs/signal-v3-cap20.yaml). v6c was judged
     # only on the pilot contract, so it has no entry here.
-    judged = {"w1": R / "gemma-v6c/judged-cap20/judged/step2678-merged",
-              "v6d": R / f"gemma-v6d/abc-gv6d/judged/step{a.v6d_step}-merged"}
+    judged = {
+        "w1": R / "gemma-v6c/judged-cap20/judged/step2678-merged",
+        "v6d": R / f"gemma-v6d/abc-gv6d/judged/step{a.v6d_step}-merged",
+    }
     out = report(runs(a.v6d_step, a.v6c_step), judged)
     if a.json:
         a.json.write_text(json.dumps(out, indent=1))

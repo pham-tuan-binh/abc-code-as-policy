@@ -54,8 +54,12 @@ def main() -> None:
     p.add_argument("--model", default="abc-one")
     p.add_argument("--image", required=True, type=Path, help="the top-camera image at the start")
     p.add_argument("--turn", default=HERE / "first_turn.json", type=Path)
-    p.add_argument("--api-key-env", default="ABC_API_KEY", help="environment variable holding the key")
-    p.add_argument("--dump-request", type=Path, help="also write the request (images shortened) to this file")
+    p.add_argument(
+        "--api-key-env", default="ABC_API_KEY", help="environment variable holding the key"
+    )
+    p.add_argument(
+        "--dump-request", type=Path, help="also write the request (images shortened) to this file"
+    )
     a = p.parse_args()
 
     turn = json.loads(a.turn.read_text())
@@ -68,17 +72,30 @@ def main() -> None:
         for part in short[1]["content"]:
             if part["type"] == "image_url":
                 part["image_url"]["url"] = part["image_url"]["url"][:40] + "..."
-        a.dump_request.write_text(json.dumps({"model": a.model, "messages": short, **SAMPLING, **EXTRA_BODY}, indent=1))
+        a.dump_request.write_text(
+            json.dumps({"model": a.model, "messages": short, **SAMPLING, **EXTRA_BODY}, indent=1)
+        )
 
     client = OpenAI(base_url=a.base_url, api_key=os.environ.get(a.api_key_env, "EMPTY"))
-    out = client.chat.completions.create(model=a.model, messages=messages, extra_body=EXTRA_BODY, **SAMPLING)
+    out = client.chat.completions.create(
+        model=a.model, messages=messages, extra_body=EXTRA_BODY, **SAMPLING
+    )
     reply = out.choices[0].message.content or ""
     print("=== reply ===\n" + reply)
     cell = extract_cell(reply)
-    print("=== cell to run ===\n" + (cell if cell is not None else "(no ```python block: send the reply back as a "
-                                     "turn whose result says the cell was missing)"))
+    print(
+        "=== cell to run ===\n"
+        + (
+            cell
+            if cell is not None
+            else "(no ```python block: send the reply back as a "
+            "turn whose result says the cell was missing)"
+        )
+    )
     if out.usage:
-        print(f"=== tokens: prompt {out.usage.prompt_tokens}, reply {out.usage.completion_tokens} ===")
+        print(
+            f"=== tokens: prompt {out.usage.prompt_tokens}, reply {out.usage.completion_tokens} ==="
+        )
 
 
 if __name__ == "__main__":

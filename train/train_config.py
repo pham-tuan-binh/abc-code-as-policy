@@ -33,7 +33,9 @@ def main() -> None:
     if args.groups:
         episodes = args.groups * gen
         if episodes % args.trainers or (episodes // args.trainers) % gen:
-            raise SystemExit(f"{args.groups} groups of {gen} do not split whole over {args.trainers} ranks")
+            raise SystemExit(
+                f"{args.groups} groups of {gen} do not split whole over {args.trainers} ranks"
+            )
         text, n = re.subn(
             r"^gradient_accumulation_steps: \d+.*$",
             f"gradient_accumulation_steps: {episodes // args.trainers}  # {args.groups} groups x {gen} over "
@@ -47,11 +49,14 @@ def main() -> None:
         if re.search(r"^rollout_server_configs:", text, flags=re.M):
             raise SystemExit(f"{args.src} already lists rollout_server_configs")
         text += "rollout_server_configs:\n" + "".join(
-            f'- {{url: "http://localhost:{8000 + i}", group_port: {51216 + i}}}\n' for i in range(args.servers)
+            f'- {{url: "http://localhost:{8000 + i}", group_port: {51216 + i}}}\n'
+            for i in range(args.servers)
         )
     args.dst.parent.mkdir(parents=True, exist_ok=True)
     args.dst.write_text(text)
-    print(f"config {args.dst} rows={args.rows} trainers={args.trainers} servers={args.servers} groups={args.groups}")
+    print(
+        f"config {args.dst} rows={args.rows} trainers={args.trainers} servers={args.servers} groups={args.groups}"
+    )
 
 
 if __name__ == "__main__":

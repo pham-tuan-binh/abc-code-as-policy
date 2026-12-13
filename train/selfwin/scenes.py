@@ -42,15 +42,26 @@ def main() -> None:
     p.add_argument("--excl", required=True, type=Path)
     p.add_argument("--judged", required=True, type=Path)
     p.add_argument("--out", required=True, type=Path)
-    p.add_argument("--name", default="scenes", help="Output OUT/<name>.jsonl and OUT/<name>-exclusions.json.")
+    p.add_argument(
+        "--name", default="scenes", help="Output OUT/<name>.jsonl and OUT/<name>-exclusions.json."
+    )
     p.add_argument("--seed", type=int, default=3141)
-    p.add_argument("--also", nargs="*", default=[], type=Path, help="Earlier selfwin scene files (the pilot's): excluded too.")
+    p.add_argument(
+        "--also",
+        nargs="*",
+        default=[],
+        type=Path,
+        help="Earlier selfwin scene files (the pilot's): excluded too.",
+    )
     a = p.parse_args()
 
     heldout_tasks = {t.name for t in tasks_in("heldout")}
     sources = {
         "fixed rows (1602 / 1603 / 1604)": set().union(
-            *(_scenes(_rows(a.excl / f"{n}.jsonl")) for n in ("fixed_eval", "fixed_rungs2", "fixed_full"))
+            *(
+                _scenes(_rows(a.excl / f"{n}.jsonl"))
+                for n in ("fixed_eval", "fixed_rungs2", "fixed_full")
+            )
         ),
         "judged-eval seeds 1-3 (fresh eval and held-out)": set().union(
             *(_scenes(_rows(f)) for f in sorted(glob.glob(str(a.judged / "s*-*" / "*.jsonl"))))
@@ -61,7 +72,9 @@ def main() -> None:
     }
     judged_files = sorted(glob.glob(str(a.judged / "s*-*" / "*.jsonl")))
     if len(judged_files) != 6:
-        raise SystemExit(f"expected 6 judged item files (seeds 1-3 x eval/heldout), found {judged_files}")
+        raise SystemExit(
+            f"expected 6 judged item files (seeds 1-3 x eval/heldout), found {judged_files}"
+        )
 
     draw = _rows(a.draw)
     counts: dict[str, int] = collections.Counter()
@@ -69,7 +82,11 @@ def main() -> None:
     for r in draw:
         key = (r["task"], int(r["seed"]))
         why = None
-        if r["task"].split(".")[0] in heldout_tasks or r["task"] in heldout_tasks or r.get("tier") != "core":
+        if (
+            r["task"].split(".")[0] in heldout_tasks
+            or r["task"] in heldout_tasks
+            or r.get("tier") != "core"
+        ):
             why = "held-out task"
         elif r["perturbation"] != "mild":
             why = "perturbation not mild"
@@ -108,7 +125,8 @@ def main() -> None:
         "excluded_set_sizes": {name: len(s) for name, s in sources.items()},
         "overlap_after": overlap,
         "judged_item_files": {
-            Path(f).parent.name: hashlib.sha256(Path(f).read_bytes()).hexdigest() for f in judged_files
+            Path(f).parent.name: hashlib.sha256(Path(f).read_bytes()).hexdigest()
+            for f in judged_files
         },
         "kept_by_rung": dict(collections.Counter(r["rung"] for r in kept)),
         "kept_by_family": dict(collections.Counter(r["family"] for r in kept)),

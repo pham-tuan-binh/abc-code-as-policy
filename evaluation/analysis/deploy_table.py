@@ -33,8 +33,11 @@ _spec.loader.exec_module(warm)
 pilot = warm.pilot
 BOOT = 2000
 #: A done() message that says the task was not finished; such a stop is not a claim of success.
-_ADMITS_FAILURE = re.compile(r"\b(fail|failed|could not|couldn't|unable|not (?:reached|reach|completed|complete|finished|"
-                             r"finish|grasped|grasp)|gave up|abort|no luck|did not)\b", re.I)
+_ADMITS_FAILURE = re.compile(
+    r"\b(fail|failed|could not|couldn't|unable|not (?:reached|reach|completed|complete|finished|"
+    r"finish|grasped|grasp)|gave up|abort|no luck|did not)\b",
+    re.I,
+)
 
 
 def _record(e: dict) -> dict:
@@ -45,22 +48,42 @@ def _record(e: dict) -> dict:
         done, ever = e.get("terminal_reason") == "agent_done", final
     claim = done and not _ADMITS_FAILURE.search(e.get("done_message") or "")
     return {
-        "row": e["group"], "pass": float(final), "ever": float(ever), "done": float(done), "claim": float(claim),
-        "done_and_pass": float(done and final), "claim_and_pass": float(claim and final),
-        "left": float(ever and not final), "turns": float(e.get("turns") or 0),
+        "row": e["group"],
+        "pass": float(final),
+        "ever": float(ever),
+        "done": float(done),
+        "claim": float(claim),
+        "done_and_pass": float(done and final),
+        "claim_and_pass": float(claim and final),
+        "left": float(ever and not final),
+        "turns": float(e.get("turns") or 0),
         "end": e.get("terminal_reason") or "none",
     }
 
 
 def _stats(recs: list[dict]) -> dict:
     n = len(recs)
-    s = {k: sum(r[k] for r in recs) for k in ("pass", "ever", "done", "claim", "done_and_pass", "claim_and_pass",
-                                               "left", "turns")}
+    s = {
+        k: sum(r[k] for r in recs)
+        for k in (
+            "pass",
+            "ever",
+            "done",
+            "claim",
+            "done_and_pass",
+            "claim_and_pass",
+            "left",
+            "turns",
+        )
+    }
     return {
-        "pass": s["pass"] / n, "ever": s["ever"] / n, "done_rate": s["done"] / n,
+        "pass": s["pass"] / n,
+        "ever": s["ever"] / n,
+        "done_rate": s["done"] / n,
         "stop_precision": s["done_and_pass"] / s["done"] if s["done"] else float("nan"),
         "claim_precision": s["claim_and_pass"] / s["claim"] if s["claim"] else float("nan"),
-        "left_share": s["left"] / n, "left_of_ever": s["left"] / s["ever"] if s["ever"] else float("nan"),
+        "left_share": s["left"] / n,
+        "left_of_ever": s["left"] / s["ever"] if s["ever"] else float("nan"),
         "turns": s["turns"] / n,
     }
 
@@ -76,9 +99,14 @@ def _ci(rows: dict, rng: random.Random) -> dict:
     keys = sorted(rows)
     draws: dict[str, list[float]] = {}
     for _ in range(BOOT):
-        for k, v in _stats([r for key in rng.choices(keys, k=len(keys)) for r in rows[key]]).items():
+        for k, v in _stats(
+            [r for key in rng.choices(keys, k=len(keys)) for r in rows[key]]
+        ).items():
             draws.setdefault(k, []).append(v)
-    return {k: [float(np.nanpercentile(v, 2.5)), float(np.nanpercentile(v, 97.5))] for k, v in draws.items()}
+    return {
+        k: [float(np.nanpercentile(v, 2.5)), float(np.nanpercentile(v, 97.5))]
+        for k, v in draws.items()
+    }
 
 
 def _paired(a: dict, b: dict, rng: random.Random) -> dict:
@@ -90,30 +118,52 @@ def _paired(a: dict, b: dict, rng: random.Random) -> dict:
         for k in ("pass", "ever", "done_rate"):
             diffs.setdefault(k, []).append(sb[k] - sa[k])
     sa, sb = _stats([r for k in keys for r in a[k]]), _stats([r for k in keys for r in b[k]])
-    return {k: {"delta": sb[k] - sa[k], "ci": [float(np.percentile(v, 2.5)), float(np.percentile(v, 97.5))]}
-            for k, v in diffs.items()} | {"rows": len(keys)}
+    return {
+        k: {
+            "delta": sb[k] - sa[k],
+            "ci": [float(np.percentile(v, 2.5)), float(np.percentile(v, 97.5))],
+        }
+        for k, v in diffs.items()
+    } | {"rows": len(keys)}
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("eval_root", type=Path)
-    p.add_argument("--runs", nargs=2, required=True, help="two deployment runs; the second is compared to the first")
-    p.add_argument("--standard", default=None, help="the same model's standard run (the detector ends episodes)")
+    p.add_argument(
+        "--runs",
+        nargs=2,
+        required=True,
+        help="two deployment runs; the second is compared to the first",
+    )
+    p.add_argument(
+        "--standard",
+        default=None,
+        help="the same model's standard run (the detector ends episodes)",
+    )
     p.add_argument("--suites", nargs="*", default=["main", "rungs2", "full"])
     p.add_argument("--json", type=Path)
-    p.add_argument("--alias", nargs="*", default=[], help="RUN/SUITE=DIR: read that suite from DIR instead")
+    p.add_argument(
+        "--alias", nargs="*", default=[], help="RUN/SUITE=DIR: read that suite from DIR instead"
+    )
     a = p.parse_args()
     alias = dict(x.split("=", 1) for x in a.alias)
     rng = random.Random(0)
     out, lines = {}, []
-    head = ("| suite | run | episodes | final pass [95 %] | pass at any point [95 %] | done() rate | stop precision | "
-            "success-claim precision | reached then left (of all / of reached) | mean turns | ended by |")
+    head = (
+        "| suite | run | episodes | final pass [95 %] | pass at any point [95 %] | done() rate | stop precision | "
+        "success-claim precision | reached then left (of all / of reached) | mean turns | ended by |"
+    )
     lines += [head, "|---" * 11 + "|"]
     for suite in a.suites:
         names = ([a.standard] if a.standard else []) + list(a.runs)
         rows = {}
         for name in names:
-            path = Path(alias[f"{name}/{suite}"]) if f"{name}/{suite}" in alias else a.eval_root / name / suite
+            path = (
+                Path(alias[f"{name}/{suite}"])
+                if f"{name}/{suite}" in alias
+                else a.eval_root / name / suite
+            )
             if not (path / "episodes.jsonl").exists():
                 continue
             eps = [e for e in pilot._episodes(path) if not e.get("invalid")]
@@ -121,14 +171,20 @@ def main() -> None:
             rows[name] = _rows(recs)
             st, ci = _stats(recs), _ci(rows[name], rng)
             ends = Counter(r["end"] for r in recs)
-            out.setdefault(suite, {})[name] = {"episodes": len(recs), "invalid": sum(bool(e.get("invalid"))
-                                               for e in pilot._episodes(path)), **st, "ci": ci, "ended_by": dict(ends)}
+            out.setdefault(suite, {})[name] = {
+                "episodes": len(recs),
+                "invalid": sum(bool(e.get("invalid")) for e in pilot._episodes(path)),
+                **st,
+                "ci": ci,
+                "ended_by": dict(ends),
+            }
             lines.append(
                 f"| {suite} | {name} | {len(recs)} | {st['pass']:.3f} [{ci['pass'][0]:.3f}, {ci['pass'][1]:.3f}] | "
                 f"{st['ever']:.3f} [{ci['ever'][0]:.3f}, {ci['ever'][1]:.3f}] | {st['done_rate']:.2f} | "
                 f"{st['stop_precision']:.2f} | {st['claim_precision']:.2f} | "
                 f"{st['left_share']:.2f} / {st['left_of_ever']:.2f} | {st['turns']:.1f} | "
-                + ", ".join(f"{k} {v}" for k, v in ends.most_common()) + " |"
+                + ", ".join(f"{k} {v}" for k, v in ends.most_common())
+                + " |"
             )
         if a.standard in rows and a.runs[0] in rows:
             d = _paired(rows[a.standard], rows[a.runs[0]], rng)

@@ -7,7 +7,9 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("starlette")  # the server's libraries: in the image, not in the training environment
+pytest.importorskip(
+    "starlette"
+)  # the server's libraries: in the image, not in the training environment
 
 from abc_space.static import Static, data_cache, precompress, web_cache  # noqa: E402
 from starlette.applications import Starlette  # noqa: E402

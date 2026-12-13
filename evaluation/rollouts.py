@@ -294,7 +294,11 @@ async def _run_items(
             "turns": sum(1 for m in serial.get("messages", []) if m.get("role") == "assistant"),
             "usage": usage,
             # Each assistant turn's full reasoning text (None when no turn reasoned): reasoning/count_tokens.py
-            "reasoning": [m.get("reasoning") for m in serial.get("messages", []) if m.get("role") == "assistant"]
+            "reasoning": [
+                m.get("reasoning")
+                for m in serial.get("messages", [])
+                if m.get("role") == "assistant"
+            ]
             if any(m.get("reasoning") for m in serial.get("messages", []))
             else None,
             "wall_s": round(wall, 2),

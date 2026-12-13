@@ -37,8 +37,15 @@ def _fill_counts(row: dict) -> None:
         return
     messages = json.loads(row["messages"]) if isinstance(row["messages"], str) else row["messages"]
     row.setdefault("n_assistant", sum(m["role"] == "assistant" for m in messages))
-    row.setdefault("n_images", sum(isinstance(part, dict) and part.get("type") == "image" for m in messages
-                                   if isinstance(m["content"], list) for part in m["content"]))
+    row.setdefault(
+        "n_images",
+        sum(
+            isinstance(part, dict) and part.get("type") == "image"
+            for m in messages
+            if isinstance(m["content"], list)
+            for part in m["content"]
+        ),
+    )
 
 
 def _weights(rows: list[dict]) -> dict:
@@ -63,7 +70,9 @@ def _weights(rows: list[dict]) -> dict:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--rows", nargs="+", required=True, help="row files, each optionally =<its val file>")
+    p.add_argument(
+        "--rows", nargs="+", required=True, help="row files, each optionally =<its val file>"
+    )
     p.add_argument("--out", required=True, type=Path)
     p.add_argument("--val-frac", type=float, default=0.05)
     p.add_argument("--seed", type=int, default=0)

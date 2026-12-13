@@ -18,7 +18,6 @@ import argparse
 import importlib.util
 import json
 import random
-from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
@@ -39,7 +38,9 @@ def _episode(e: dict) -> dict:
 
 
 def _group_var(rows: dict[str, list[dict]]) -> float:
-    return float(np.mean([len({round(e["objective"], 6) for e in eps}) > 1 for eps in rows.values()]))
+    return float(
+        np.mean([len({round(e["objective"], 6) for e in eps}) > 1 for eps in rows.values()])
+    )
 
 
 def table(runs: dict[str, Path], ref: str, slice_key: str, rng: random.Random) -> list[dict]:
@@ -90,7 +91,11 @@ def render(rows: list[dict], ref: str) -> str:
     ]
     for e in rows:
         d = e.get("vs_ref")
-        dpass = f"{d['pass']['delta']:+.3f} [{d['pass']['ci'][0]:+.3f}, {d['pass']['ci'][1]:+.3f}]" if d else "-"
+        dpass = (
+            f"{d['pass']['delta']:+.3f} [{d['pass']['ci'][0]:+.3f}, {d['pass']['ci'][1]:+.3f}]"
+            if d
+            else "-"
+        )
         lines.append(
             f"| {e['run']} | {e['slice']} | {e['episodes']} | {ci(e, 'pass')} | {ci(e, 'objective')} | "
             f"{e['nonzero']:.2f} | {e['group_var']:.2f} | {ci(e, 'dist_mean_cm', '{:.1f}')} | "
@@ -105,14 +110,20 @@ def main() -> None:
     p.add_argument("--suite", default="main")
     p.add_argument("--ref", default="base")
     p.add_argument("--models", nargs="*", default=None, help="model directories in table order")
-    p.add_argument("--slice", default="rung", choices=["rung", "family", "reset_bin", "perturbation"])
+    p.add_argument(
+        "--slice", default="rung", choices=["rung", "family", "reset_bin", "perturbation"]
+    )
     p.add_argument("--json", type=Path)
     args = p.parse_args()
     names = args.models or sorted(
         (d.name for d in args.eval_root.iterdir() if (d / args.suite / "episodes.jsonl").exists()),
         key=lambda n: (n != "base", int(n[4:]) if n.startswith("step") else 0),
     )
-    runs = {n: args.eval_root / n / args.suite for n in names if (args.eval_root / n / args.suite).exists()}
+    runs = {
+        n: args.eval_root / n / args.suite
+        for n in names
+        if (args.eval_root / n / args.suite).exists()
+    }
     rows = table(runs, args.ref, args.slice, random.Random(0))
     print(render(rows, args.ref))
     if args.json:

@@ -16,7 +16,9 @@ robot.gripper(left=0.5)
 
 @pytest.fixture(params=("inprocess", "subprocess"))
 def session(request):
-    with HarnessSession(FakeBackend(), SessionLimits(cell_compute_timeout_s=5.0), sandbox=request.param) as s:
+    with HarnessSession(
+        FakeBackend(), SessionLimits(cell_compute_timeout_s=5.0), sandbox=request.param
+    ) as s:
         yield s
 
 
@@ -28,7 +30,9 @@ def test_each_motion_records_the_line_that_issued_it(session) -> None:
 
 
 def test_a_helper_from_an_earlier_cell_reports_the_calling_line(session) -> None:
-    session.run_cell("def up(dz):\n    p = robot.state().left.pose\n    return robot.move(left=p.offset(dz=dz))")
+    session.run_cell(
+        "def up(dz):\n    p = robot.state().left.pose\n    return robot.move(left=p.offset(dz=dz))"
+    )
     r = session.run_cell("x = 0\nup(0.01)\nup(0.02)")
     assert r.motion_lines == [2, 3]
 

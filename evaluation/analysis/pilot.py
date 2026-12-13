@@ -82,14 +82,19 @@ def _by_row(eps: list[dict]) -> dict[str, list[dict]]:
     return rows
 
 
-def _boot(rows: dict[str, list[dict]], keys: list[str], rng: random.Random) -> dict[str, list[float]]:
+def _boot(
+    rows: dict[str, list[dict]], keys: list[str], rng: random.Random
+) -> dict[str, list[float]]:
     """Percentile intervals of _stats over row resamples."""
     draws = defaultdict(list)
     for _ in range(BOOT):
         sample = [e for k in rng.choices(keys, k=len(keys)) for e in rows[k]]
         for name, v in _stats(sample).items():
             draws[name].append(v)
-    return {n: [float(np.nanpercentile(v, 2.5)), float(np.nanpercentile(v, 97.5))] for n, v in draws.items()}
+    return {
+        n: [float(np.nanpercentile(v, 2.5)), float(np.nanpercentile(v, 97.5))]
+        for n, v in draws.items()
+    }
 
 
 def _paired(base: dict, run: dict, keys: list[str], rng: random.Random) -> dict:
@@ -138,7 +143,9 @@ def main() -> None:
     p.add_argument("--json", type=Path)
     args = p.parse_args()
     rng = random.Random(0)
-    data = {r.name: [_per_episode(e) for e in _episodes(r) if not e.get("invalid")] for r in args.runs}
+    data = {
+        r.name: [_per_episode(e) for e in _episodes(r) if not e.get("invalid")] for r in args.runs
+    }
     invalid = {r.name: sum(bool(e.get("invalid")) for e in _episodes(r)) for r in args.runs}
     ref = args.runs[0].name
     table = []
@@ -176,14 +183,24 @@ def main() -> None:
     print("|---" * 11 + "|")
     for e in table:
         d = e.get("vs_" + ref)
-        dobj = f"{d['objective']['delta']:+.3f} [{d['objective']['ci'][0]:+.3f}, {d['objective']['ci'][1]:+.3f}]" if d else "-"
-        dpass = f"{d['pass']['delta']:+.3f} [{d['pass']['ci'][0]:+.3f}, {d['pass']['ci'][1]:+.3f}]" if d else "-"
+        dobj = (
+            f"{d['objective']['delta']:+.3f} [{d['objective']['ci'][0]:+.3f}, {d['objective']['ci'][1]:+.3f}]"
+            if d
+            else "-"
+        )
+        dpass = (
+            f"{d['pass']['delta']:+.3f} [{d['pass']['ci'][0]:+.3f}, {d['pass']['ci'][1]:+.3f}]"
+            if d
+            else "-"
+        )
         print(
             f"| {e['run']} | {e['rung']} | {e['episodes']} | {ci(e, 'pass')} | {ci(e, 'objective')} | "
             f"{ci(e, 'nonzero', fmt='{:.2f}')} | {ci(e, 'dist_mean_cm', fmt='{:.1f}')} | "
             f"{e['dist_median_cm']:.1f} | {e['valid_cell_rate']:.2f} | {dobj} | {dpass} |"
         )
-    print("\n| run | rung | final xy std cm | target xy std cm | slope x / y | R^2 x / y | parked share |")
+    print(
+        "\n| run | rung | final xy std cm | target xy std cm | slope x / y | R^2 x / y | parked share |"
+    )
     print("|---" * 7 + "|")
     for e in table:
         s = e["shortcut"]

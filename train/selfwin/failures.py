@@ -40,10 +40,16 @@ def episodes(run_dir):
             claim = CLAIM.search(o.get("done_message") or "")
             box = (rm.get("target_box_m") or {}).get("any")
             ty = None if not box else (box[0][1] + box[1][1]) / 2
-            moved = [t for arm, t in (rm.get("tools_m") or {}).items() if _dist(t, HOME[arm]) > 0.05]
+            moved = [
+                t for arm, t in (rm.get("tools_m") or {}).items() if _dist(t, HOME[arm]) > 0.05
+            ]
             yield {
                 "part": part,
-                "item": (part if part == "eval" else f"{part}:{Path(f).parent.parent.name}", i["abc"]["seed"], i["abc"]["task"]),
+                "item": (
+                    part if part == "eval" else f"{part}:{Path(f).parent.parent.name}",
+                    i["abc"]["seed"],
+                    i["abc"]["task"],
+                ),
                 "rung": i["slices"]["rung"],
                 "family": i["slices"]["family"],
                 "success": bool(s["success"]),
@@ -54,11 +60,16 @@ def episodes(run_dir):
                 "no_code_turns": o.get("no_code_turns") or 0,
                 "turns": s["stats"]["generations"],
                 "dist_cm": None if dist is None else 100 * dist,
-                "start_cm": None if dist is None else 100 * (rm.get("reset_tool_distance_m") or {}).get("any", 0),
+                "start_cm": None
+                if dist is None
+                else 100 * (rm.get("reset_tool_distance_m") or {}).get("any", 0),
                 "moved_cm": 100 * rm.get("max_displacement_m", 0.0),
                 "claim_cm": float(claim.group(1)) if claim else None,
                 # The target sits clearly to one side and every arm that moved ended on the other side.
-                "other_side": bool(moved) and ty is not None and abs(ty) > 0.05 and all(t[1] * ty < 0 for t in moved),
+                "other_side": bool(moved)
+                and ty is not None
+                and abs(ty) > 0.05
+                and all(t[1] * ty < 0 for t in moved),
             }
 
 
@@ -101,30 +112,54 @@ def report(name, eps):
 
     out["ending"] = table("how it ended", ending)
     out["ending_by_rung"] = table("how it ended, by rung", lambda e: f"{e['rung']}: {ending(e)}")
-    out["distance"] = table("final grasp-point distance to target", lambda e: dist_bin(e["dist_cm"]))
+    out["distance"] = table(
+        "final grasp-point distance to target", lambda e: dist_bin(e["dist_cm"])
+    )
     out["moved"] = table("an object moved > 3 cm", lambda e: e["moved_cm"] > 3)
-    out["ever_success"] = table("target met at some point in the episode", lambda e: e["ever_success"])
-    out["bad_cells"] = table("any non-ok cell or no-code turn", lambda e: e["bad_cells"] + e["no_code_turns"] > 0)
+    out["ever_success"] = table(
+        "target met at some point in the episode", lambda e: e["ever_success"]
+    )
+    out["bad_cells"] = table(
+        "any non-ok cell or no-code turn", lambda e: e["bad_cells"] + e["no_code_turns"] > 0
+    )
     out["by_part"] = table("part", lambda e: e["part"])
     out["by_family"] = table("family", lambda e: e["family"])
 
     d = [e["dist_cm"] for e in fails if e["dist_cm"] is not None]
     if d:
         q = statistics.quantiles(d, n=4)
-        print(f"\nfinal distance over failures (cm): median {statistics.median(d):.1f}, quartiles {q[0]:.1f} / {q[2]:.1f}")
+        print(
+            f"\nfinal distance over failures (cm): median {statistics.median(d):.1f}, quartiles {q[0]:.1f} / {q[2]:.1f}"
+        )
         out["dist_median_cm"] = statistics.median(d)
-    done = [e for e in fails if ending(e) == "done() while not there" and e["claim_cm"] is not None and e["dist_cm"] is not None]
+    done = [
+        e
+        for e in fails
+        if ending(e) == "done() while not there"
+        and e["claim_cm"] is not None
+        and e["dist_cm"] is not None
+    ]
     if done:
         gap = [e["dist_cm"] - e["claim_cm"] for e in done]
-        print(f"done() failures stating an error: {len(done)}; stated median {statistics.median(e['claim_cm'] for e in done):.1f} cm, "
-              f"measured median {statistics.median(e['dist_cm'] for e in done):.1f} cm, measured minus stated median {statistics.median(gap):.1f} cm")
-        out["done_claim"] = {"n": len(done), "stated_median": statistics.median(e["claim_cm"] for e in done),
-                             "measured_median": statistics.median(e["dist_cm"] for e in done)}
+        print(
+            f"done() failures stating an error: {len(done)}; stated median {statistics.median(e['claim_cm'] for e in done):.1f} cm, "
+            f"measured median {statistics.median(e['dist_cm'] for e in done):.1f} cm, measured minus stated median {statistics.median(gap):.1f} cm"
+        )
+        out["done_claim"] = {
+            "n": len(done),
+            "stated_median": statistics.median(e["claim_cm"] for e in done),
+            "measured_median": statistics.median(e["dist_cm"] for e in done),
+        }
     far = [e for e in fails if e["dist_cm"] is not None and e["dist_cm"] >= 10]
-    print(f"failures ending >= 10 cm away (wrong object or lost, by proxy): {len(far)}; "
-          f"of them ending closer than they started: {sum(e['dist_cm'] < e['start_cm'] for e in far)}")
+    print(
+        f"failures ending >= 10 cm away (wrong object or lost, by proxy): {len(far)}; "
+        f"of them ending closer than they started: {sum(e['dist_cm'] < e['start_cm'] for e in far)}"
+    )
     out["far"] = len(far)
-    side = table("moved arm(s) ended on the other side of the table from the target", lambda e: e["other_side"])
+    side = table(
+        "moved arm(s) ended on the other side of the table from the target",
+        lambda e: e["other_side"],
+    )
     out["other_side"] = side
     out["other_side_far"] = sum(e["other_side"] for e in far)
     print(f"of the >= 10 cm failures, ended on the other side: {out['other_side_far']}")
@@ -138,7 +173,9 @@ def report(name, eps):
     multi = [k for k, v in by_item.items() if len(v) > 1 and not all(v)]
     if multi:
         some = sum(any(by_item[k]) for k in multi)
-        print(f"items seen in more than one run with a failure: {len(multi)}; met in at least one run: {some}")
+        print(
+            f"items seen in more than one run with a failure: {len(multi)}; met in at least one run: {some}"
+        )
         out["repeat_items"] = {"failing": len(multi), "met_elsewhere": some}
     return out
 

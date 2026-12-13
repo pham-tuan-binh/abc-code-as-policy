@@ -46,7 +46,9 @@ def main() -> None:
     n = round(a.per_win * len(wins))
     exact = {c: n * len(v) / len(teacher) for c, v in cells.items()}
     take = {c: int(x) for c, x in exact.items()}
-    for c in sorted(exact, key=lambda c: exact[c] - take[c], reverse=True)[: n - sum(take.values())]:
+    for c in sorted(exact, key=lambda c: exact[c] - take[c], reverse=True)[
+        : n - sum(take.values())
+    ]:
         take[c] += 1
     rng = random.Random(a.seed)
     picked = []
@@ -66,7 +68,9 @@ def main() -> None:
         "seed": a.seed,
         "rows": len(wins) + len(picked),
         "teacher_by_cell": {"/".join(map(str, c)): k for c, k in sorted(take.items()) if k},
-        "teacher_by_kind": dict(collections.Counter(c[0] for c, k in take.items() for _ in range(k))),
+        "teacher_by_kind": dict(
+            collections.Counter(c[0] for c, k in take.items() for _ in range(k))
+        ),
         "train_sha256": hashlib.sha256((a.out / "train.jsonl").read_bytes()).hexdigest(),
         "tokens": {
             "wins": sum(json.loads(x)["tokens_exact"] for x in wins),

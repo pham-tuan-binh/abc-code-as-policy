@@ -243,7 +243,9 @@ def build_app(cfg: SpaceConfig | None = None) -> FastAPI:
             pool.close(owners.pop(cid))
         spec = _start_spec(cfg, req)
         try:
-            session = await run_in_threadpool(_create, pool, spec, 1 if req.recording else _SEED_TRIES)
+            session = await run_in_threadpool(
+                _create, pool, spec, 1 if req.recording else _SEED_TRIES
+            )
         except SessionLimit as exc:
             raise HTTPException(429, str(exc)) from None
         owners[cid] = session.id

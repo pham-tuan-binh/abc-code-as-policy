@@ -260,7 +260,9 @@ def _run(argv: list[str], *, env: dict[str, str], log: Path, record: RunRecord) 
 def _contract_for(args: argparse.Namespace, out: Path) -> Path:
     """The contract with the evaluated base model's id and revision: stop tokens and budgets come from its tokenizer."""
     text = (ABC_HALO / args.contract).read_text()
-    text, n = re.subn(r"^model_name_or_path:.*$", f"model_name_or_path: {args.model}", text, flags=re.M)
+    text, n = re.subn(
+        r"^model_name_or_path:.*$", f"model_name_or_path: {args.model}", text, flags=re.M
+    )
     if n != 1:
         raise SystemExit(f"{args.contract} names no model_name_or_path")
     text = re.sub(r"^model_revision:.*\n", "", text, flags=re.M)
@@ -369,7 +371,13 @@ def run_inside(args: argparse.Namespace) -> int:
             record.note(f"items {name}: generator_seed={gen_seed} rows={rows} sha256={digest}")
         contract = _contract_for(args, out)
         for name in datasets:
-            res = out / "results" / "model" / (f"g{parts[name][0]}" if name in parts else "gitems") / name
+            res = (
+                out
+                / "results"
+                / "model"
+                / (f"g{parts[name][0]}" if name in parts else "gitems")
+                / name
+            )
             digest = hashlib.sha256(datasets[name].read_bytes()).hexdigest()
             if (res / "results.json").exists() and same_items(res, digest):
                 continue
@@ -587,7 +595,9 @@ def parse(argv: list[str]) -> argparse.Namespace:
         help="Score this rows file (make_dataset.py format, a path the container sees) instead of the fixed and fresh parts.",
     )
     p.add_argument(
-        "--contract", default=None, help=f"Training config fixing the rollout contract (default {DEFAULT_CONTRACT})."
+        "--contract",
+        default=None,
+        help=f"Training config fixing the rollout contract (default {DEFAULT_CONTRACT}).",
     )
     p.add_argument("--sdk-profile", default=DEFAULT_PROFILE)
     p.add_argument("--observation", default="image", choices=["image", "text"])
@@ -618,7 +628,10 @@ def parse(argv: list[str]) -> argparse.Namespace:
         "--reasoning-parser", default=None, help="vLLM reasoning parser; default: MODEL_SERVING's."
     )
     p.add_argument(
-        "--max-images", type=int, default=None, help="vLLM --limit-mm-per-prompt.image; default: CONTRACT_SERVING's."
+        "--max-images",
+        type=int,
+        default=None,
+        help="vLLM --limit-mm-per-prompt.image; default: CONTRACT_SERVING's.",
     )
     p.add_argument("--server-gpu", default="0")
     p.add_argument("--server-mem", default="0.80")
@@ -636,7 +649,9 @@ def parse(argv: list[str]) -> argparse.Namespace:
     args.chat_template = args.chat_template or template
     args.reasoning_parser = parser if args.reasoning_parser is None else args.reasoning_parser
     if args.chat_template is None or args.reasoning_parser is None:
-        p.error(f"{args.model} is not in MODEL_SERVING: pass --chat-template and --reasoning-parser")
+        p.error(
+            f"{args.model} is not in MODEL_SERVING: pass --chat-template and --reasoning-parser"
+        )
     args.served = "tuned" if args.adapter else args.model
     if args.out is None:
         tag = _slug(args.adapter or args.model)

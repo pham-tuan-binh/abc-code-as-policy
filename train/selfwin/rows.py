@@ -48,7 +48,9 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("chunks", type=Path)
     p.add_argument("out", type=Path)
-    p.add_argument("--excl", type=Path, required=True, help="scenes.py's EXCL folder (eval item files).")
+    p.add_argument(
+        "--excl", type=Path, required=True, help="scenes.py's EXCL folder (eval item files)."
+    )
     p.add_argument("--judged", type=Path, required=True, help="scenes.py's JUDGED folder.")
     a = p.parse_args()
     chunks = a.chunks.resolve()
@@ -64,6 +66,7 @@ def main() -> None:
     per_rung = collections.defaultdict(list)
     for e in episodes:
         per_rung[e["rung"]].append(e)
+
     def rates(es: list[dict]) -> dict:
         n = len(es)
         done_win = [e for e in es if e["success"] and e["end"] == "agent_done"]
@@ -77,7 +80,9 @@ def main() -> None:
             "ends": dict(collections.Counter(e["end"] for e in es)),
             "turns_mean": round(statistics.fmean(e["generations"] for e in es), 2),
             "turns_median": statistics.median(e["generations"] for e in es),
-            "turns_mean_wins": round(statistics.fmean(e["generations"] for e in done_win), 2) if done_win else None,
+            "turns_mean_wins": round(statistics.fmean(e["generations"] for e in done_win), 2)
+            if done_win
+            else None,
         }
 
     stats["all"] = rates(episodes)
@@ -114,7 +119,12 @@ def main() -> None:
             kept.append(rows[e["episode"]])
 
     # The published set's checks (dataset/publish/publish.py stage_validate), on these rows.
-    eval_rows = [r for f in glob.glob(str(a.excl / "*.jsonl")) if "fixed_" in f or "fresh_" in f for r in _jsonl(f)]
+    eval_rows = [
+        r
+        for f in glob.glob(str(a.excl / "*.jsonl"))
+        if "fixed_" in f or "fresh_" in f
+        for r in _jsonl(f)
+    ]
     eval_rows += [r for f in glob.glob(str(a.judged / "s*-*" / "*.jsonl")) for r in _jsonl(f)]
     eval_pairs = {(_scene(r["task"]), int(r["seed"])) for r in eval_rows}
     eval_seeds = {int(r["seed"]) for r in eval_rows}
@@ -127,9 +137,18 @@ def main() -> None:
     for r in kept:
         msgs = json.loads(r["messages"])
         replies = [m["content"] for m in msgs if m["role"] == "assistant"]
-        images = [p["image"] for m in msgs if isinstance(m["content"], list) for p in m["content"] if p["type"] == "image"]
+        images = [
+            p["image"]
+            for m in msgs
+            if isinstance(m["content"], list)
+            for p in m["content"]
+            if p["type"] == "image"
+        ]
         # Image paths relative to the chunk root, as the published scan saw them (hub rows carry relative paths).
-        texts = [t.replace(f"{chunks}/", "") for t in _strings({k: v for k, v in r.items() if k != "messages"}) + _strings(msgs)]
+        texts = [
+            t.replace(f"{chunks}/", "")
+            for t in _strings({k: v for k, v in r.items() if k != "messages"}) + _strings(msgs)
+        ]
         found: dict[str, list] = {}
         for t in texts:
             _secrets(t, found)
@@ -162,12 +181,29 @@ def main() -> None:
     pre.write_text("".join(json.dumps(r) + "\n" for r in checked))
     t = yaml.safe_load((ROOT / "dataset/teacher.yaml").read_text())["tokens"]
     subprocess.run(
-        [sys.executable, str(ROOT / "dataset/scripts/count_tokens.py"), "--rows", str(pre), "--out", str(a.out / "tokens.json"),
-         "--model", t["model"], "--revision", t["revision"], "--template", str(ROOT / t["template"]),
-         "--image-size", t["image_size"], "--per-row"],
-        check=True, stdout=subprocess.DEVNULL,
+        [
+            sys.executable,
+            str(ROOT / "dataset/scripts/count_tokens.py"),
+            "--rows",
+            str(pre),
+            "--out",
+            str(a.out / "tokens.json"),
+            "--model",
+            t["model"],
+            "--revision",
+            t["revision"],
+            "--template",
+            str(ROOT / t["template"]),
+            "--image-size",
+            t["image_size"],
+            "--per-row",
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
     )
-    tokens = {x["id"]: x["tokens"] for x in json.loads((a.out / "tokens.json").read_text())["per_row"]}
+    tokens = {
+        x["id"]: x["tokens"] for x in json.loads((a.out / "tokens.json").read_text())["per_row"]
+    }
     final = []
     for r in checked:
         r["tokens_exact"] = tokens[r["id"]]
@@ -188,7 +224,10 @@ def main() -> None:
         "rows": len(final),
         "rows_by_rung": dict(collections.Counter(r["rung"] for r in final)),
         "rows_by_family": dict(collections.Counter(r["family"] for r in final)),
-        "tokens": {"sum": sum(r["tokens_exact"] for r in final), "max": max((r["tokens_exact"] for r in final), default=0)},
+        "tokens": {
+            "sum": sum(r["tokens_exact"] for r in final),
+            "max": max((r["tokens_exact"] for r in final), default=0),
+        },
     }
     (a.out / "report.json").write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report, indent=1))

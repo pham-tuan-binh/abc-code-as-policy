@@ -35,20 +35,41 @@ def main() -> None:
     p.add_argument("--json", type=Path)
     a = p.parse_args()
     rr = v6d.runs(2673, 2675)
-    for name, root, step in (("v6e", R / "gemma-v6e/abc-gv6e/eval", 3462), ("one", R / "one/abc-one/eval", a.one_step)):
-        rr[name] = {"std": {s: root / f"step{step}" / s for s in SUITES},
-                    "dep7": {s: root / f"step{step}-deploy7" / s for s in SUITES},
-                    "dep20": {s: root / f"step{step}-deploy20" / s for s in SUITES}}
-    judged = {"w1": R / "gemma-v6c/judged-cap20/judged/step2678-merged",
-              "v6e": R / "gemma-v6e/abc-gv6e/judged/step3462-merged",
-              "one": R / f"one/abc-one/judged/step{a.one_step}-merged"}
+    for name, root, step in (
+        ("v6e", R / "gemma-v6e/abc-gv6e/eval", 3462),
+        ("one", R / "one/abc-one/eval", a.one_step),
+    ):
+        rr[name] = {
+            "std": {s: root / f"step{step}" / s for s in SUITES},
+            "dep7": {s: root / f"step{step}-deploy7" / s for s in SUITES},
+            "dep20": {s: root / f"step{step}-deploy20" / s for s in SUITES},
+        }
+    judged = {
+        "w1": R / "gemma-v6c/judged-cap20/judged/step2678-merged",
+        "v6e": R / "gemma-v6e/abc-gv6e/judged/step3462-merged",
+        "one": R / f"one/abc-one/judged/step{a.one_step}-merged",
+    }
     out = v6d.report(rr, judged, NAMES, PAIRS)
     out.update(v6e.wrist_table(rr, NAMES))
-    dirs = [GENERAL / "v6evm/base-hub", GENERAL / "w1vm/step2678-hub", GENERAL / "v6evm/step3462-hub",
-            GENERAL / f"one/step{a.one_step}-hub"]
+    dirs = [
+        GENERAL / "v6evm/base-hub",
+        GENERAL / "w1vm/step2678-hub",
+        GENERAL / "v6evm/step3462-hub",
+        GENERAL / f"one/step{a.one_step}-hub",
+    ]
     print("\n**General check (published template), paired to base:** base, w1, v6e, one\n")
-    print(subprocess.run(["python3", str(_HERE.parent / "general_check/run.py"), "compare",
-                          *map(str, (d for d in dirs if d.exists()))], capture_output=True, text=True).stdout)
+    print(
+        subprocess.run(
+            [
+                "python3",
+                str(_HERE.parent / "general_check/run.py"),
+                "compare",
+                *map(str, (d for d in dirs if d.exists())),
+            ],
+            capture_output=True,
+            text=True,
+        ).stdout
+    )
     if a.json:
         a.json.write_text(json.dumps(out, indent=1))
 

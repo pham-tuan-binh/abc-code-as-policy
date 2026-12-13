@@ -9,9 +9,9 @@ from __future__ import annotations
 import ipaddress
 import socket
 import time
-from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import yaml
@@ -31,9 +31,13 @@ def check_public_url(base_url: str) -> str:
     is a public one: the Space must not be made to call its own network."""
     parts = urlsplit(base_url.strip())
     if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise ModelUnavailable("The endpoint must be an http(s) address such as http://<ip>:8000/v1.")
+        raise ModelUnavailable(
+            "The endpoint must be an http(s) address such as http://<ip>:8000/v1."
+        )
     try:
-        found = socket.getaddrinfo(parts.hostname, parts.port or (443 if parts.scheme == "https" else 80))
+        found = socket.getaddrinfo(
+            parts.hostname, parts.port or (443 if parts.scheme == "https" else 80)
+        )
     except OSError:
         raise ModelUnavailable("The endpoint's host name does not resolve.") from None
     if not found or not all(ipaddress.ip_address(info[4][0]).is_global for info in found):
@@ -115,7 +119,9 @@ class ModelEndpoint:
         try:
             return r.json()["choices"][0]["message"]["content"] or ""
         except Exception:
-            raise ModelUnavailable("The model endpoint's answer was not a chat completion.") from None
+            raise ModelUnavailable(
+                "The model endpoint's answer was not a chat completion."
+            ) from None
 
     def _post(self, body: dict[str, Any]) -> httpx.Response:
         return httpx.post(

@@ -54,7 +54,7 @@ def _messages(raw: list[dict], images_dir: Path, rel: str) -> tuple[list[dict], 
             n_img += 1
             name = f"t{turn + 1:02d}_{n_img:03d}.png"
             images_dir.mkdir(parents=True, exist_ok=True)
-            (images_dir / name).write_bytes(base64.b64decode(url[len(DATA_URL):]))
+            (images_dir / name).write_bytes(base64.b64decode(url[len(DATA_URL) :]))
             parts.append({"type": "image", "image": f"{rel}/{name}"})
         out.append({"role": "user", "content": parts})
     return out, n_img
@@ -64,7 +64,9 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("results", type=Path)
     p.add_argument("out", type=Path)
-    p.add_argument("--prefix", default=None, help="Absolute folder the image paths start with (default OUT).")
+    p.add_argument(
+        "--prefix", default=None, help="Absolute folder the image paths start with (default OUT)."
+    )
     a = p.parse_args()
     prefix = (a.prefix or str(a.out.resolve())).rstrip("/")
     a.out.mkdir(parents=True, exist_ok=True)
@@ -99,12 +101,24 @@ def main() -> None:
                     "physics_steps": o.get("physics_steps"),
                     "dist_m": (rm.get("tool_distance_m") or {}).get("any"),
                     "moved_m": rm.get("max_displacement_m"),
-                    **{k: (s.get("stats") or {}).get(k) for k in ("generations", "completion_tokens", "length_capped", "empty_turns")},
+                    **{
+                        k: (s.get("stats") or {}).get(k)
+                        for k in (
+                            "generations",
+                            "completion_tokens",
+                            "length_capped",
+                            "empty_turns",
+                        )
+                    },
                 }
                 ep.write(json.dumps(rec) + "\n")
                 if not rec["success"] or rec["error"]:
                     continue
-                messages, n_img = _messages(s["trajectory"]["messages"], a.out / "images" / episode, f"{prefix}/images/{episode}")
+                messages, n_img = _messages(
+                    s["trajectory"]["messages"],
+                    a.out / "images" / episode,
+                    f"{prefix}/images/{episode}",
+                )
                 n_asst = sum(m["role"] == "assistant" for m in messages)
                 row = {
                     "messages": json.dumps(messages),

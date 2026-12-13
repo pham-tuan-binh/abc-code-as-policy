@@ -95,8 +95,13 @@ def _end(r, k):
 
 def _postscript(r, k):
     marker = k["postscript_marker"].strip()
-    pattern = r"\s*p\.\s?p\.\s?s.*$" if marker.lower() == "p.p.s" else r"\s*p\.\s?s\..*$" if marker.lower() == "p.s." \
+    pattern = (
+        r"\s*p\.\s?p\.\s?s.*$"
+        if marker.lower() == "p.p.s"
+        else r"\s*p\.\s?s\..*$"
+        if marker.lower() == "p.s."
         else rf"\s*{re.escape(marker.lower())}.*$"
+    )
     return bool(re.search(pattern, r.lower(), re.M))
 
 
@@ -157,15 +162,19 @@ IFEVAL_CHECKERS = {
 
 def score_instruction(reply: str, check: dict) -> bool:
     """Strict prompt-level: every instruction of the prompt holds."""
-    return all(IFEVAL_CHECKERS[i](reply, {kk: v for kk, v in k.items() if v is not None})
-               for i, k in zip(check["instruction_id_list"], check["kwargs"]))
+    return all(
+        IFEVAL_CHECKERS[i](reply, {kk: v for kk, v in k.items() if v is not None})
+        for i, k in zip(check["instruction_id_list"], check["kwargs"])
+    )
 
 
 # --- knowledge, math, tool use ------------------------------------------------------------------------------------
 
 
 def score_knowledge(reply: str, check: dict) -> bool:
-    m = re.search(r"\b([ABCD])\b", reply.strip().split("\n")[-1]) or re.search(r"\b([ABCD])\b", reply)
+    m = re.search(r"\b([ABCD])\b", reply.strip().split("\n")[-1]) or re.search(
+        r"\b([ABCD])\b", reply
+    )
     return bool(m) and m.group(1) == check["answer"]
 
 
@@ -190,7 +199,11 @@ def _value_ok(got, allowed: list) -> bool:
     for a in allowed:
         if a == "" and got is None:
             return True
-        if isinstance(a, (int, float)) and not isinstance(a, bool) and isinstance(got, (int, float)):
+        if (
+            isinstance(a, (int, float))
+            and not isinstance(a, bool)
+            and isinstance(got, (int, float))
+        ):
             if abs(float(got) - float(a)) < 1e-9:
                 return True
         elif isinstance(a, str) and isinstance(got, str):
@@ -209,7 +222,7 @@ def parse_call(reply: str) -> dict | None:
     if start < 0 or end <= start:
         return None
     try:
-        call = json.loads(s[start:end + 1])
+        call = json.loads(s[start : end + 1])
     except ValueError:
         return None
     return call if isinstance(call, dict) and "name" in call else None
@@ -224,14 +237,22 @@ def score_tool(reply: str, check: dict) -> bool:
     if not isinstance(args, dict):
         return False
     for truth in check["ground_truth"]:
-        (name, allowed), = truth.items()
+        ((name, allowed),) = truth.items()
         if call["name"] != name:
             continue
         if set(args) - set(allowed):
             continue
-        if all(_value_ok(args.get(arg), vals) if arg in args else "" in vals for arg, vals in allowed.items()):
+        if all(
+            _value_ok(args.get(arg), vals) if arg in args else "" in vals
+            for arg, vals in allowed.items()
+        ):
             return True
     return False
 
 
-SCORERS = {"instruction": score_instruction, "knowledge": score_knowledge, "math": score_math, "tool": score_tool}
+SCORERS = {
+    "instruction": score_instruction,
+    "knowledge": score_knowledge,
+    "math": score_math,
+    "tool": score_tool,
+}

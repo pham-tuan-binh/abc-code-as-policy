@@ -32,10 +32,17 @@ BOOT = 2000
 
 
 def _ask(base_url: str, model: str, prompt: str) -> str:
-    body = {"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0.0,
-            "max_tokens": MAX_TOKENS}
-    req = urllib.request.Request(f"{base_url}/chat/completions", data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json"})
+    body = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.0,
+        "max_tokens": MAX_TOKENS,
+    }
+    req = urllib.request.Request(
+        f"{base_url}/chat/completions",
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json"},
+    )
     for attempt in range(3):
         try:
             with urllib.request.urlopen(req, timeout=600) as r:
@@ -47,34 +54,65 @@ def _ask(base_url: str, model: str, prompt: str) -> str:
 
 
 def run(a) -> None:
-    items = [json.loads(x) for x in lzma.decompress(ITEMS.read_bytes()).decode().splitlines() if x.strip()]
+    items = [
+        json.loads(x)
+        for x in lzma.decompress(ITEMS.read_bytes()).decode().splitlines()
+        if x.strip()
+    ]
     if a.limit:  # the first N items of each category (a small test)
-        items = [it for c in CATEGORIES for it in [i for i in items if i["category"] == c][:a.limit]]
+        items = [
+            it for c in CATEGORIES for it in [i for i in items if i["category"] == c][: a.limit]
+        ]
     with ThreadPoolExecutor(a.workers) as pool:
         replies = list(pool.map(lambda it: _ask(a.base_url, a.model, it["prompt"]), items))
     a.out.mkdir(parents=True, exist_ok=True)
-    rows = [{"id": it["id"], "category": it["category"], "pass": bool(SCORERS[it["category"]](rep, it["check"])),
-             "reply": rep} for it, rep in zip(items, replies)]
-    (a.out / "replies.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
-    scores = {c: sum(r["pass"] for r in rows if r["category"] == c) / max(1, sum(r["category"] == c for r in rows))
-              for c in CATEGORIES}
+    rows = [
+        {
+            "id": it["id"],
+            "category": it["category"],
+            "pass": bool(SCORERS[it["category"]](rep, it["check"])),
+            "reply": rep,
+        }
+        for it, rep in zip(items, replies)
+    ]
+    (a.out / "replies.jsonl").write_text(
+        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+    )
+    scores = {
+        c: sum(r["pass"] for r in rows if r["category"] == c)
+        / max(1, sum(r["category"] == c for r in rows))
+        for c in CATEGORIES
+    }
     (a.out / "scores.json").write_text(json.dumps({"model": a.model, **scores}, indent=1) + "\n")
     print("general " + " ".join(f"{c}={v:.3f}" for c, v in scores.items()))
 
 
 def _load(d: Path) -> dict[str, dict]:
-    return {r["id"]: r for r in (json.loads(x) for x in (d / "replies.jsonl").read_text().splitlines() if x.strip())}
+    return {
+        r["id"]: r
+        for r in (
+            json.loads(x) for x in (d / "replies.jsonl").read_text().splitlines() if x.strip()
+        )
+    }
 
 
 def compare(a) -> None:
     runs = [_load(d) for d in a.dirs]
     names = [d.name for d in a.dirs]
     rng = random.Random(0)
-    print("| category | items | " + " | ".join(names) + " | " + " | ".join(f"{n} − {names[0]}" for n in names[1:]) + " |")
+    print(
+        "| category | items | "
+        + " | ".join(names)
+        + " | "
+        + " | ".join(f"{n} − {names[0]}" for n in names[1:])
+        + " |"
+    )
     print("|---|---|" + "---|" * (2 * len(names) - 1))
     worst = {}
     for c in CATEGORIES:
-        ids = sorted(set.intersection(*({i for i, r in run.items() if r["category"] == c} for run in runs)))
+        ids = sorted(
+            set.intersection(*({i for i, r in run.items() if r["category"] == c} for run in runs))
+        )
         if not ids:
             continue
         vals = [[float(run[i]["pass"]) for i in ids] for run in runs]
@@ -110,7 +148,9 @@ def main() -> None:
     r.add_argument("--model", required=True)
     r.add_argument("--out", type=Path, required=True)
     r.add_argument("--workers", type=int, default=32)
-    r.add_argument("--limit", type=int, default=0, help="Only the first N items per category (a small test).")
+    r.add_argument(
+        "--limit", type=int, default=0, help="Only the first N items per category (a small test)."
+    )
     c = sub.add_parser("compare")
     c.add_argument("dirs", type=Path, nargs="+")
     a = p.parse_args()

@@ -18,19 +18,23 @@ This Space shows recorded episodes and lets a visitor play the model's role in t
 
 - **Episodes** replay in the browser. MuJoCo's own WebAssembly build (3.8.1, the simulator's release) sets each
   recorded state and three.js draws it; no server work per frame. The page is a panel on the left (the episode
-  picker, which lists every episode with who wrote its replies and how it ended; the state; the turns as they
+  picker, which says which of how many is on screen and lists every episode with who wrote its replies and how it ended; the state; the turns as they
   happened up to the playhead: the task, the start, then each turn's plan, code with the running line marked,
   the result the model read and the frames it saw; play and a one-row timeline) and the robot on the right (the
   model's three cameras, one large, drawn from the state; each arm's joints over the last 10 s). Keys: space,
   the arrows, `[` `]` (turns), Home, End. `?r=<episode id>` opens an episode, `?t=<seconds>` seeks.
 - **Live** (`?live`) starts a session in the real harness on the server and plays an episode turn by turn: the
   same `AbcCodeEnvironment`, sandbox, tools and budgets as the model, under contract v3 (silent cap of 20 turns,
-  `minimal_v2_unaided`). The player is the scripted teacher or a model: the visitor's own OpenAI-compatible
-  endpoint (the three fields above Run while the player is the model; the key stays in the tab) or the Space's.
-- **The menu** (the button in the header) only navigates: the live simulator, the episodes, the chronicle
-  (`/writeup.html`, which renders `WRITEUP.md`) and the advanced view (`advanced.html`), which keeps every stream
-  as its own view, a multi-row timeline and a cell editor to play the model's role by hand. Each view's controls
-  are in the view; the header holds the menu button and the title.
+  `minimal_v2_unaided`). Before the first episode the panel says what Run will do. Its controls are named: the
+  task, the player (the model or the scripted teacher), and, while the model plays, a line that says what will
+  answer (the Space's model: ready, starting or none; or the visitor's server) above the three fields of the
+  visitor's own OpenAI-compatible endpoint (the key stays in the tab). Run with the Space's model while it starts
+  waits for it, at most ten minutes, with the time in the state box. A fresh scene the environment refuses at
+  reset is drawn again with the next seed (six tries).
+- **The header** holds the title and the four views as tabs, the one on screen marked: the episodes, the live
+  simulator, the writeup (`/writeup.html`, which renders `WRITEUP.md`) and the advanced view (`advanced.html`),
+  which keeps every stream as its own view, a multi-row timeline and a cell editor to play the model's role by
+  hand. Each view's controls are in the view.
 - The look follows one design (near-black, square corners, 1px lines, one 12px step, 40px controls, Inter and
   JetBrains Mono bundled); the tokens are in `web/base.css`. Under 1024px the page asks for a desktop.
 
@@ -71,7 +75,7 @@ recordings under `web/data/`; the live simulator is then disabled.
 | `abc_space/model.py` | the served model behind an OpenAI-compatible endpoint |
 | `abc_space/server.py` | static files and the API (`/api/config`, `/api/tasks`, `/api/sessions/...`) |
 | `abc_space/config.py` | every setting, from the environment (table in the module docstring) |
-| `web/` | the viewer: `engine.js` (MuJoCo WASM + three.js), `data.js` (recordings, lookups, the live-session client) and `text.js` (escaping, Python highlighting, Markdown) shared by the page (`index.html`, `minimal.js`; `picker.js` the episode picker, `turns.js` the turns, `strip.js` the timeline, `jointplot.js` the joint plots, `splitter.js` the drag handles) and the advanced view (`advanced.html`, `app.js`, `live.js`, `layout.js`, `timepanel.js`, `plots.js`); `shell.js` is the header and menu of every page, `base.css` the tokens and fonts of all three |
+| `web/` | the viewer: `engine.js` (MuJoCo WASM + three.js), `data.js` (recordings, lookups, the live-session client) and `text.js` (escaping, Python highlighting, Markdown) shared by the page (`index.html`, `minimal.js`; `picker.js` the episode picker, `turns.js` the turns, `strip.js` the timeline, `jointplot.js` the joint plots, `splitter.js` the drag handles) and the advanced view (`advanced.html`, `app.js`, `live.js`, `layout.js`, `timepanel.js`, `plots.js`); `shell.js` is the header and its tabs on every page, `base.css` the tokens and fonts of all three |
 
 The twin is built from the live, post-perturbation compiled model with `MjSpec`: the same bodies, joints, qpos
 layout, geom frames and cameras, without meshes, textures or collision data (8-12 KB gzipped). Its geom and camera
@@ -146,7 +150,7 @@ a first visit was ready in about 3 s (5.9 s before these changes), a repeat visi
 ## Tests
 
 ```bash
-docker run --rm abc-code-as-policy bash -c "pip install -q --user pytest && python -m pytest -q space/tests"   # 29, in the image
+docker run --rm abc-code-as-policy bash -c "pip install -q --user pytest && python -m pytest -q space/tests"   # 30, in the image
 ```
 
 `test_scene.py` (twin kinematics), `test_replay_compare.py` (verdicts), `test_session.py` (limits, sandbox refusals,

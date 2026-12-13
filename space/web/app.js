@@ -69,6 +69,7 @@ const time = new TimePanel($("tp-labels"), $("tp-tracks"), { onSeekTime: (t) => 
 async function loadIndex() {
   state.config = await loadConfig();
   menu.live = Boolean(state.config.live);
+  shell.update();
   state.recordings = new Recordings(state.config);
   try {
     state.index = await state.recordings.index();
@@ -154,6 +155,7 @@ async function open(id) {
     state.loading = null;
     show(view);
     menu.episode = id;
+    shell.update();
     history.replaceState(null, "", link({ r: id }, "advanced.html"));
   } catch (e) {
     if (state.loading !== token) return;
@@ -442,7 +444,7 @@ $("wrap-toggle").onclick = () => { const on = $("cell").classList.toggle("wrap")
 $("reset-cam").onclick = () => { gl.frameFrom("top"); gl.request(); };
 
 document.addEventListener("keydown", (e) => {
-  if (shell.open || e.target.closest("input, select, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.target.closest("input, select, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === "Escape") { toggleMax(viewport, null); $("help").hidden = true; relayout(); return; }
   if (!state.timeline) return;
   const handled = {

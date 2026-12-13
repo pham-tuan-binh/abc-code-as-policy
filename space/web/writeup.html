@@ -42,8 +42,8 @@
 
   // The shared menu; it offers the live simulator when the Space runs one.
   const menu = { current: "chronicle", live: false };
-  mountShell(document.getElementById("site"), menu);
-  fetch("./api/config").then((r) => r.json()).then((config) => { menu.live = Boolean(config.live); }).catch(() => {});
+  const shell = mountShell(document.getElementById("site"), menu);
+  fetch("./api/config").then((r) => r.json()).then((config) => { menu.live = Boolean(config.live); shell.update(); }).catch(() => {});
 
   const doc = document.getElementById("doc");
   try {

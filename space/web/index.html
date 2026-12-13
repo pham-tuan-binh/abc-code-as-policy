@@ -32,12 +32,12 @@
 </head>
 <body>
 <!-- The header as shell.js mounts it, so the page has its shape before the scripts arrive. -->
-<header class="site" id="site"><button class="button square" type="button" aria-label="Menu"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M0 3.5h16M0 8h16M0 12.5h16"/></svg></button><h1>A chronicle of post-training robot-use VLM</h1></header>
+<header class="site" id="site"><h1>A chronicle of post-training robot-use VLM</h1><nav class="tabs" aria-label="Views"><a class="tab label current" href="./index.html">Episodes</a><a class="tab label" href="./index.html?live">Live</a><a class="tab label" href="./writeup.html">Writeup</a><a class="tab label" href="./advanced.html">Advanced</a></nav></header>
 
 <main id="main">
   <!-- The view's own controls and its episode: a replay has the episode picker, then the state and Reset, the
-       turns, play and the timeline; live has the state and Reset, the turns, the model's endpoint when the
-       model plays, then the task, the player and Run. -->
+       turns, play and the timeline; live has the state and Reset, the turns (a guide before the first
+       episode), then the task, the player, the model's endpoint when the model plays, and Run. -->
   <aside class="panel" id="panel">
     <div class="picker" id="picker"></div>
     <div class="row">
@@ -45,17 +45,32 @@
       <button class="button" id="reset" type="button">Reset</button>
     </div>
     <div class="column" id="column"></div>
+    <!-- Live, before an episode: what it is and what Run will do. -->
+    <div class="guide" id="guide" hidden>
+      <h2 class="label">Live simulator</h2>
+      <p>Run an episode now. A MuJoCo scene starts on this Space; each turn the player writes a short plan and a Python cell, the cell runs in the simulator, and what came back shows here, with the cameras at the right. The episode ends when the player calls <code>done()</code>, or after 20 turns.</p>
+      <ol>
+        <li><b>Task</b>what to do in the scene.</li>
+        <li><b>Player</b><span><i>Model</i>: a vision-language model writes each cell. <i>Teacher</i>: the script that wrote the training data plays; it needs no model.</span></li>
+        <li><b>Run</b>the scene takes a few seconds to start; Stop ends it.</li>
+      </ol>
+      <p>Serving a model yourself? Pick <i>Model</i> and enter its address below: any OpenAI-compatible endpoint on the public internet, such as vLLM serving <code>binhpham/gemma-4-26B-A4B-abc-code-as-policy</code>.</p>
+    </div>
     <form class="live" id="live" hidden>
+      <label class="line"><span class="label">Task</span><select class="field" id="task" aria-label="Task"></select></label>
+      <div class="line"><span class="label">Player</span>
+        <div class="seg" id="player" role="radiogroup" aria-label="Who plays">
+          <button class="button" type="button" role="radio" data-value="model" title="A vision-language model writes each cell">Model</button>
+          <button class="button" type="button" role="radio" data-value="teacher" title="The script that wrote the training data plays">Teacher</button>
+        </div>
+      </div>
       <div class="endpoint" id="endpoint">
-        <input class="field" data-field="base_url" type="url" placeholder="Base URL" aria-label="Your model endpoint's base URL" title="An OpenAI-compatible endpoint on the public internet" spellcheck="false">
+        <p class="note" id="model-note" role="status"></p>
+        <input class="field" data-field="base_url" type="url" placeholder="Base URL, e.g. https://your-server/v1" aria-label="Your model endpoint's base URL" title="An OpenAI-compatible endpoint on the public internet" spellcheck="false">
         <input class="field" data-field="model" type="text" placeholder="Model name" aria-label="Model name" spellcheck="false">
-        <input class="field" data-field="api_key" type="password" placeholder="API key" aria-label="API key" title="Kept in this tab only" autocomplete="off">
+        <input class="field" data-field="api_key" type="password" placeholder="API key, if it needs one" aria-label="API key" title="Kept in this tab only" autocomplete="off">
       </div>
-      <div class="row">
-        <select class="field" id="task" aria-label="Task"></select>
-        <select class="field" id="player" aria-label="Who plays"><option value="model">model</option><option value="teacher">teacher</option></select>
-        <button class="button primary" id="run" type="submit">Run</button>
-      </div>
+      <button class="button primary" id="run" type="submit">Run</button>
     </form>
     <div class="row" id="replay-row" hidden>
       <button class="button square" id="play" type="button" aria-label="Play"><svg viewBox="0 0 16 16" aria-hidden="true"></svg></button>

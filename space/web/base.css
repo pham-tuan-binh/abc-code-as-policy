@@ -72,23 +72,14 @@ select.field {
 /* Python, lightly. */
 .tok-kw { color: #c792ea; } .tok-str { color: #a5d6a7; } .tok-num { color: #f2b880; } .tok-com { color: #6b737c; } .tok-fn { color: #82b1ff; }
 
-/* ------------------------------------------------------------------ the header and its menu */
-/* 56px on the page's black, no line under it. The menu button's left edge lines up with the panel's content
-   (the page's edge, the panel's border and its padding); the title follows one step after it. */
-.site { height: 56px; flex: none; display: flex; align-items: center; gap: var(--gap); padding: 0 calc(2 * var(--gap) + 1px); }
+/* ------------------------------------------------------------------ the header */
+/* 56px on the page's black, no line under it: the title, lined up with the panel's content (the page's edge,
+   the panel's border and its padding), then the views as tabs; the one on screen carries the accent line. */
+.site { height: 56px; flex: none; display: flex; align-items: center; gap: calc(2 * var(--gap)); padding: 0 calc(2 * var(--gap) + 1px); }
 .site h1 { margin: 0; font-size: 15px; font-weight: 600; color: var(--strong); white-space: nowrap; }
-.scrim { position: fixed; inset: 56px 0 0 0; z-index: 40; background: rgba(0, 0, 0, 0.6); }
-.drawer {
-  position: fixed; top: 56px; bottom: 0; left: 0; z-index: 41; width: 320px; padding: var(--gap); overflow-y: auto;
-  background: var(--stage); border-right: 1px solid var(--line);
-  transform: translateX(-100%); visibility: hidden; transition: transform 0.15s ease-out, visibility 0s 0.15s;
-}
-.drawer.open { transform: none; visibility: visible; transition: transform 0.15s ease-out; }
-@media (prefers-reduced-motion: reduce) { .drawer, .drawer.open { transition: none; } }
-/* The menu's items: 40px rows that go to a view or a page; the current one in the accent, with a bar. */
-.drawer .item { position: relative; display: flex; align-items: center; height: 40px; padding: 0 var(--gap); color: var(--fg); font-size: 13px; text-decoration: none; }
-.drawer .item:hover { background: var(--raised); }
-.drawer .item.current { color: var(--accent-fg); }
-.drawer .item.current::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--accent); }
-.drawer .item[aria-disabled="true"] { color: var(--faint); cursor: default; }
-.drawer .item[aria-disabled="true"]:hover { background: none; }
+.tabs { display: flex; align-self: stretch; }
+.tab { position: relative; display: flex; align-items: center; padding: 0 var(--gap); color: var(--muted); text-decoration: none; white-space: nowrap; }
+a.tab:hover { color: var(--strong); }
+.tab.current { color: var(--strong); }
+.tab.current::after { content: ""; position: absolute; left: var(--gap); right: var(--gap); bottom: 12px; height: 2px; background: var(--accent); }
+.tab[aria-disabled="true"] { color: var(--faint); cursor: default; }

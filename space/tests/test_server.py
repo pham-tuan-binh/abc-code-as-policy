@@ -116,3 +116,25 @@ def test_the_page_is_told_its_first_episodes_files(client, tmp_path: Path) -> No
         "./data/assets/2.jpg",
     ]
     assert "window.FIRST = [];" in client.get("/?live").text
+
+
+def test_a_fresh_scene_refused_at_reset_takes_the_next_seed():
+    from abc_rl.env import InfrastructureError
+    from abc_space.server import _create
+    from abc_space.session import StartSpec
+
+    class Pool:
+        def __init__(self):
+            self.seeds = []
+
+        def create(self, spec):
+            self.seeds.append(spec.seed)
+            if len(self.seeds) < 3:
+                raise InfrastructureError("Reset failed")
+            return spec
+
+    pool = Pool()
+    assert _create(pool, StartSpec(task="t", seed=5), 6).seed == 7
+    assert pool.seeds == [5, 6, 7]
+    with pytest.raises(InfrastructureError):
+        _create(Pool(), StartSpec(task="t", seed=5), 2)

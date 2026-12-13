@@ -188,7 +188,7 @@ uv sync
 uv run pytest                                       # 548 pass without ABC
 uv run python pipeline/fetch_abc.py --root .abc     # ABC at its pinned commit, with its simulator assets
 uv run pytest                                       # 586 pass; the tests that run whole episodes are opt-in (-m slow)
-docker compose run --rm app bash -c "pip install -q --user pytest && python -m pytest -q space/tests"   # the page's server: 29, in the image
+docker compose run --rm app bash -c "pip install -q --user pytest && python -m pytest -q space/tests"   # the page's server: 30, in the image
 ```
 
 The page's server and its tests are described in [space/README.md](space/README.md).

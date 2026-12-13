@@ -1,5 +1,5 @@
-// The replay's episode picker: a control that shows the episode on screen (its title, and who wrote its
-// replies, coloured by how it ended) and opens the list of all of them. Keys: Enter, space or an arrow opens
+// The replay's episode picker: a control that shows the episode on screen (which of how many, its title, and
+// who wrote its replies, coloured by how it ended) and opens the list of all of them. Keys: Enter, space or an arrow opens
 // it; in the list the arrows, Home and End move, Enter or space picks, Esc or Tab closes.
 import { esc } from "./text.js";
 
@@ -48,7 +48,8 @@ export class Picker {
     this.episodes = episodes;
     this.current = current;
     const episode = episodes.find((e) => e.id === current);
-    this.button.innerHTML = `${episode ? row(episode) : ""}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>`;
+    const count = episode ? `<span class="label n" title="Episode ${episodes.indexOf(episode) + 1} of ${episodes.length}: click for the list">${episodes.indexOf(episode) + 1} / ${episodes.length}</span>` : "";
+    this.button.innerHTML = `${count}${episode ? row(episode) : ""}<svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>`;
     this.list.innerHTML = episodes.map((e) => `<li role="option" id="option-${esc(e.id)}" data-id="${esc(e.id)}" aria-selected="${e.id === current}">${row(e)}</li>`).join("");
   }
 

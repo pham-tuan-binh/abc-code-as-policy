@@ -16,8 +16,10 @@ from typing import Any
 import httpx
 import yaml
 
-#: How long a reachable endpoint's state is trusted before it is asked again.
+#: How long an endpoint's state is trusted before it is asked again: one that answers, and one that does not
+#: (it may be starting, and the browser waits on it).
 _STATUS_TTL_S = 30.0
+_COLD_TTL_S = 5.0
 
 
 class ModelUnavailable(RuntimeError):
@@ -66,8 +68,10 @@ class ModelEndpoint:
         """``off`` (no endpoint configured), ``ready``, or ``cold`` with the reason, for the browser."""
         if not self.configured:
             return {"state": "off", "detail": "No model endpoint is configured for this Space."}
-        if self._status and time.monotonic() - self._status[0] < _STATUS_TTL_S:
-            return self._status[1]
+        if self._status:
+            ttl = _STATUS_TTL_S if self._status[1]["state"] == "ready" else _COLD_TTL_S
+            if time.monotonic() - self._status[0] < ttl:
+                return self._status[1]
         try:
             r = httpx.get(f"{self.base_url}/models", headers=self._headers(), timeout=5.0)
             r.raise_for_status()

@@ -2,8 +2,8 @@
 // turn's plan, code and what came back), and the view's own controls. Right, the robot: three cameras drawn
 // in the browser from the simulator state, and each arm's joints. Two views share all of it: the replay of a
 // recorded episode (the episode picker on top, play and the timeline below; the turns follow the playhead) and
-// the live simulator (a task, a player and Run, and the model's endpoint when the model plays; the turns
-// arrive one by one from the server).
+// the live simulator (a guide before the first episode, then a task, a player, the model's endpoint when the
+// model plays, and Run; the turns arrive one by one from the server).
 import { GLViews } from "./engine.js";
 import { LiveClient, Recordings, api, collectImages, frameAt, loadConfig, params, runningMotion, storage } from "./data.js";
 import { JointPlot } from "./jointplot.js";
@@ -31,7 +31,7 @@ const state = {
 const recordings = () => (state.recordings ||= new Recordings(state.config));
 const client = new LiveClient();
 
-// --------------------------------------------------------------------------- the header and its menu
+// --------------------------------------------------------------------------- the header and its views
 const menu = {
   current: "episodes", live: false, episode: "",
   onLive: () => openLive(), onEpisodes: () => state.mode === "replay" || open(state.id || state.index[0]?.id),
@@ -64,11 +64,19 @@ function say() {
   box.style.setProperty("--progress", state.phase && state.progress != null ? String(state.progress) : "0");
   $("play").disabled = !state.timeline;
   showFeeds();
-  const busy = state.mode === "live" && Boolean(state.phase);
+  const live = state.mode === "live", busy = live && Boolean(state.phase);
   $("run").textContent = busy ? "Stop" : "Run";
   $("run").className = busy ? "button strong" : "button primary";
-  for (const control of $("live").elements) control.disabled = busy && control.id !== "run";
-  $("endpoint").hidden = $("player").value !== "model";
+  $("live").classList.toggle("busy", busy);
+  // Live before its first episode: the guide stands where the turns will be.
+  const idle = live && !state.ep && !busy;
+  $("guide").hidden = !idle; $("column").hidden = idle;
+  $("reset").disabled = idle;
+  for (const option of $("player").children) option.setAttribute("aria-checked", String(option.dataset.value === player));
+  $("endpoint").hidden = player !== "model";
+  const [noteTone, note] = modelNote();
+  $("model-note").className = `note ${noteTone}`;
+  $("model-note").textContent = note;
   $("play").innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true">${state.playing ? '<path d="M5.5 3.5v9M10.5 3.5v9"/>' : '<path d="M5 3.5v9l7.5-4.5z"/>'}</svg>`;
   $("play").setAttribute("aria-label", state.playing ? "Pause" : "Play");
 }
@@ -267,6 +275,7 @@ async function open(id, atTime = 0) {
   clear();
   Object.assign(state, { mode: "replay", id, phase: "Loading the episode", progress: 0, error: null });
   Object.assign(menu, { current: "episodes", episode: id });
+  shell.update();
   picker.set(state.index, id);
   $("picker").hidden = false; $("live").hidden = true; $("replay-row").hidden = false;
   history.replaceState(null, "", link({ r: id }));
@@ -320,7 +329,7 @@ function stepTurn(dir) {
 $("play").onclick = () => (state.playing ? pause() : play());
 
 document.addEventListener("keydown", (e) => {
-  if (shell.open || state.mode !== "replay" || !state.timeline || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (state.mode !== "replay" || !state.timeline || e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.target.closest("input, select, textarea, a, [role=listbox]") || (e.key === " " && e.target.closest("button"))) return;  // theirs
   const jump = e.shiftKey ? 10 : 1;
   const act = {
@@ -340,25 +349,69 @@ const endpoint = { base_url: storage.get("abc-endpoint-url") || "", model: stora
 function ownEndpoint() {
   return endpoint.base_url.trim() && endpoint.model.trim() ? { base_url: endpoint.base_url.trim(), model: endpoint.model.trim(), api_key: endpoint.api_key } : null;
 }
-for (const input of $("endpoint").children) input.value = endpoint[input.dataset.field];
+for (const input of $("endpoint").querySelectorAll(".field")) input.value = endpoint[input.dataset.field];
 $("endpoint").oninput = (e) => {
   const field = e.target.dataset.field;
   endpoint[field] = e.target.value;
+  state.error = null; say();
   if (field === "base_url") storage.set("abc-endpoint-url", endpoint.base_url);
   if (field === "model") storage.set("abc-endpoint-model", endpoint.model);
 };
-$("player").onchange = () => { state.error = null; say(); };
-const modelReady = () => Boolean(ownEndpoint()) || (state.config.model?.state || "off") !== "off";
+const spaceModel = () => state.config.model?.state || "off";  // "off", "cold" (not answering: starting) or "ready"
+const modelReady = () => Boolean(ownEndpoint()) || spaceModel() !== "off";
+let player = "teacher";  // who plays: "model" or "teacher"
+$("player").onclick = (e) => {
+  const option = e.target.closest("[data-value]");
+  if (option) { player = option.dataset.value; state.error = null; say(); }
+};
+
+// What will answer when the model plays, said above the endpoint's fields: [tone, text].
+function modelNote() {
+  const url = endpoint.base_url.trim(), name = endpoint.model.trim();
+  if (url && name) return ["ok", `Run asks your server: ${name} at ${url.replace(/^https?:\/\//, "").replace(/\/.*$/, "")}.`];
+  if (url || name) return ["warn", "Your server needs both its base URL and its model name."];
+  return {
+    ready: ["ok", "This Space's model is ready. To use your own server instead, enter it here:"],
+    cold: ["wait", "This Space's model is starting: it sleeps when idle and takes a few minutes to wake. Run waits for it. Or enter your own server:"],
+    off: ["", "This Space has no model running right now. Enter your own server, or let the teacher play:"],
+  }[spaceModel()];
+}
+
+// While the Space's model is starting, ask again every few seconds, so the note and Run follow it.
+async function refreshModel() {
+  const config = await loadConfig();
+  if (config.model) { state.config.model = config.model; say(); }
+}
+setInterval(() => { if (state.mode === "live" && !state.phase && !ownEndpoint() && spaceModel() === "cold") refreshModel(); }, 10000);
+
+// Run with the Space's model while it starts: wait until it answers, at most ten minutes. False when it did
+// not, or when the visitor stopped meanwhile.
+async function modelStarted(mineStill) {
+  const t0 = performance.now(), waited = () => Math.floor((performance.now() - t0) / 1000);
+  while (spaceModel() === "cold" && waited() < 600) {
+    state.phase = `Model starting · ${Math.floor(waited() / 60)}:${String(waited() % 60).padStart(2, "0")}`;
+    say();
+    await new Promise((ok) => setTimeout(ok, 5000));
+    if (!mineStill()) return false;
+    await refreshModel();
+  }
+  if (spaceModel() === "ready") return true;
+  Object.assign(state, { phase: "", error: ["Model did not start", state.config.model?.detail || ""] });
+  say();
+  return false;
+}
 
 async function openLive() {
   if (state.mode === "live") return;
   clear();
   Object.assign(state, { mode: "live", phase: "", error: null });
   menu.current = "live";
+  shell.update();
   $("picker").hidden = true; $("live").hidden = false; $("replay-row").hidden = true;
   history.replaceState(null, "", link({ live: "" }));
-  $("player").value = modelReady() ? "model" : "teacher";
+  player = modelReady() ? "model" : "teacher";
   say();
+  refreshModel();
   if (!$("task").options.length) {
     const { tasks } = await api("./api/tasks", null, "GET").catch(() => ({ tasks: [] }));
     $("task").innerHTML = tasks.map((t) => `<option>${esc(t.name)}</option>`).join("");
@@ -374,10 +427,13 @@ async function leaveLive() {
 
 // Start a session and play turns one after another until the episode is done, the cap, an error or Stop.
 async function run() {
-  const mine = ++episode, kind = $("player").value;
+  const mine = ++episode, kind = player;
   const mineStill = () => mine === episode;
-  if (kind === "model" && !modelReady()) { state.error = ["No model endpoint", state.config.model?.detail || ""]; say(); return; }
+  if (kind === "model" && !modelReady()) { state.error = ["No model endpoint", "Enter your server's base URL and model name, or let the teacher play"]; say(); return; }
   clear();
+  state.error = null;
+  column.set([], true);  // "working", until the first turn
+  if (kind === "model" && !ownEndpoint() && !(await modelStarted(mineStill))) { if (mineStill()) column.set([], false); return; }
   Object.assign(state, { phase: "Starting the simulator", error: null });
   say();
   try {
@@ -401,14 +457,14 @@ async function run() {
     const model = kind === "model" && e.status === 503;
     state.error = [model ? (/No model endpoint/.test(e.message) ? "No model endpoint" : "Model failed") : "Error", e.message];
   } finally {
-    if (mineStill()) { state.phase = ""; say(); if (state.ep) { shownKey = ""; showTurns(); } }
+    if (mineStill()) { state.phase = ""; say(); if (state.ep) { shownKey = ""; showTurns(); } else column.set([], false); }
   }
 }
 function stop() {
   episode += 1;
   state.phase = "";
   say();
-  if (state.ep) showTurns();
+  if (state.ep) showTurns(); else column.set([], false);
 }
 $("live").onsubmit = (e) => { e.preventDefault(); if (state.phase) stop(); else run(); };
 
@@ -429,6 +485,7 @@ async function start() {
   const index = new Recordings({}).index().catch((e) => { state.error = ["No episodes", e.message]; return []; });
   state.config = await loadConfig();  // the index downloads meanwhile
   menu.live = Boolean(state.config.live);
+  shell.update();
   state.index = await index;
   state.phase = "";
   const wanted = state.index.find((e) => e.id === params.get("r")) || state.index[0];

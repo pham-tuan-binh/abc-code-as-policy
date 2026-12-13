@@ -86,6 +86,25 @@ def _start_spec(cfg: SpaceConfig, req: StartRequest) -> StartSpec:
     return StartSpec(task=str(req.task), seed=int(req.seed or 0), perturbation=req.perturbation)
 
 
+#: A fresh scene whose reset fails is drawn again with the next seed, this many times in all.
+_SEED_TRIES = 6
+
+
+def _create(pool: SessionPool, spec: StartSpec, tries: int) -> Any:
+    """Start a session. Some seeds give a scene the environment refuses at reset (objects that do not come
+    to rest, a rung the scene cannot offer); a fresh scene then takes the next seed. ``spec.seed`` ends up
+    the seed that started."""
+    from abc_rl.env import InfrastructureError  # noqa: PLC0415
+
+    for left in range(tries - 1, -1, -1):
+        try:
+            return pool.create(spec)
+        except InfrastructureError:
+            if not left:
+                raise
+            spec.seed += 1
+
+
 def demo_tasks() -> list[dict[str, Any]]:
     """The tasks a visitor can start: the training families' rung tasks and their full tasks."""
     from abc_rl.tasks import RUNG_LADDERS, get_task, rung_task_name  # noqa: PLC0415
@@ -224,7 +243,7 @@ def build_app(cfg: SpaceConfig | None = None) -> FastAPI:
             pool.close(owners.pop(cid))
         spec = _start_spec(cfg, req)
         try:
-            session = await run_in_threadpool(pool.create, spec)
+            session = await run_in_threadpool(_create, pool, spec, 1 if req.recording else _SEED_TRIES)
         except SessionLimit as exc:
             raise HTTPException(429, str(exc)) from None
         owners[cid] = session.id

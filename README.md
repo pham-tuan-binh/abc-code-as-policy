@@ -67,20 +67,10 @@ services:
 docker compose run --rm app python -m abc_rl.cli run --task handover --policy scripted:handover --seed 23 --out /tmp/run
 ```
 
-**Without Docker**, the harness and its CPU tests need [uv](https://docs.astral.sh/uv/) and ABC's source and
-assets (a 0.5 GB download, 1.7 GB unpacked):
+**Without Docker**, see [Development](#development).
 
-```bash
-uv sync
-uv run python pipeline/fetch_abc.py --root .abc     # ABC at its pinned commit, with its simulator assets
-uv run pytest                                       # 586 pass; the tests that run the simulator are opt-in (-m slow)
-```
-
-What was run for this repository: the image build, the 26 tests of `space/tests` inside the image, `app` with a
-recorded episode and a live teacher episode in headless Chromium, the model player against a stub endpoint in place
-of `model`, the command-line episode and the uv tests. The real `model` service was not started (no GPU here; its
-compose configuration was only validated with `docker compose config`), and `docker compose pull` was not run
-because the image is published by this repository's workflow on its first push.
+**Not tested yet:** the `model` service has not been started on a GPU from this compose file; its configuration
+mirrors the server our evals used and was checked only with `docker compose config`.
 
 ## How it works
 
@@ -187,6 +177,21 @@ run.py        setup, the CPU smoke, and the judged eval's one command
 To retrain or re-evaluate anything, see [docs/TRAINING.md](docs/TRAINING.md). The training and eval commands run
 from a Halo checkout with this repository cloned into it as `abc-halo/`, which is why scripts and notes write paths
 as `abc-halo/...`.
+
+## Development
+
+You need [uv](https://docs.astral.sh/uv/). The simulator tests also need ABC's source and assets (a 0.5 GB download,
+1.7 GB unpacked); without them those tests skip.
+
+```bash
+uv sync
+uv run pytest                                       # 548 pass without ABC
+uv run python pipeline/fetch_abc.py --root .abc     # ABC at its pinned commit, with its simulator assets
+uv run pytest                                       # 586 pass; the tests that run whole episodes are opt-in (-m slow)
+docker compose run --rm app bash -c "pip install -q --user pytest && python -m pytest -q space/tests"   # the page's server: 29, in the image
+```
+
+The page's server and its tests are described in [space/README.md](space/README.md).
 
 ## License
 

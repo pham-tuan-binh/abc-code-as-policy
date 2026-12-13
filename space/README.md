@@ -134,15 +134,24 @@ load the recorded frames from the Hub. A private dataset needs the Space secret 
 serves the frames itself. The Space at `binhpham/abc-code-as-policy` was published from an earlier, staged build;
 this form of `deploy.py` has not been run.
 
+## Loading
+
+The server sends gzip copies of the page's text and of the MuJoCo engine (8.7 MB, 2.2 MB gzipped), written once by
+`abc_space/static.py`. Hash-named scenes and assets are cached for good, the pinned libraries for a day, and the
+page's own files are revalidated on each visit. The page starts its scripts, the engine and the first episode at
+once, then the scene's files; while those arrive it shows the task, the start turn and the frame recorded at the
+episode's start, and the state box names what is still on its way. Measured on the public Space from one machine:
+a first visit was ready in about 3 s (5.9 s before these changes), a repeat visit in 0.7 s.
+
 ## Tests
 
 ```bash
-docker run --rm abc-code-as-policy bash -c "pip install -q --user pytest && python -m pytest -q space/tests"   # 26, in the image
+docker run --rm abc-code-as-policy bash -c "pip install -q --user pytest && python -m pytest -q space/tests"   # 29, in the image
 ```
 
 `test_scene.py` (twin kinematics), `test_replay_compare.py` (verdicts), `test_session.py` (limits, sandbox refusals,
 wall-clock cap), `test_replay.py` (determinism, scrubbed geometry), `test_server.py` (API, one session per browser,
-the model through a stub endpoint).
+the model through a stub endpoint, the first episode's preload list), `test_static.py` (gzip copies, cache lifetimes).
 
 ## Known limits
 

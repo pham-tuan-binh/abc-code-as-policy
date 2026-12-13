@@ -12,5 +12,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+      # MuJoCo renders off screen through OSMesa here, as in the image: a runner has no GPU.
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libosmesa6 libgl1
       - run: uv sync
       - run: uv run pytest
+        env:
+          MUJOCO_GL: osmesa
+          PYOPENGL_PLATFORM: osmesa

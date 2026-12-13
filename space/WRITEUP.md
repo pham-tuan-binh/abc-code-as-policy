@@ -1,6 +1,6 @@
 # ABC Code-as-Policy
 
-*Placeholder. The full writeup is being written; the numbers below are measured.*
+*A summary of the work. Every number below is measured; its source is in the repository's `results/`.*
 
 ## What and why
 
@@ -39,7 +39,7 @@ Final model against base, scene by scene over 600 scenes: +0.565, 95% interval +
 
 - Model: [binhpham/gemma-4-26B-A4B-abc-code-as-policy](https://huggingface.co/binhpham/gemma-4-26B-A4B-abc-code-as-policy)
 - Dataset: [binhpham/abc-code-as-policy](https://huggingface.co/datasets/binhpham/abc-code-as-policy)
-- Code: [pham-tuan-binh/halo](https://github.com/pham-tuan-binh/halo), a fork of Halo
+- Code: [pham-tuan-binh/abc-code-as-policy](https://github.com/pham-tuan-binh/abc-code-as-policy); the competition submission is [pham-tuan-binh/halo](https://github.com/pham-tuan-binh/halo), a fork of Halo
 
 ## Third-party materials
 

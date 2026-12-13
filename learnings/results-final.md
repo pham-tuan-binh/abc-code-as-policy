@@ -248,7 +248,7 @@ not in them unless named.
 | Reasoning-on eval | ≈ $9.4 | board, `[smoke27] Reasoning ON ... final` |
 | SkyPilot jobs controller | $15.08 listed after 3 d 11 h (n4-standard-4) on Dec 9 | `sky cost-report`, Dec 9 |
 
-TODO(lead): the totals from the Google Cloud bill. Earlier development runs (9B pilots, w1, v6 to v6e, the studies)
+The totals from the Google Cloud bill are not in this record. Earlier development runs (9B pilots, w1, v6 to v6e, the studies)
 each have their own post; they are not summed here.
 
 ## h. What is not measured

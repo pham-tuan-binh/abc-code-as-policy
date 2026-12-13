@@ -1,5 +1,5 @@
 {
- "draw": "/home/binh/scratch/selfwin/pilot-g3141/train.jsonl",
+ "draw": "~/scratch/selfwin/pilot-g3141/train.jsonl",
  "draw_sha256": "678e0d94eadd52e17beda338336bac24fa2023a716b926c11bec59190bdf7ea6",
  "drawn": 500,
  "dropped": {
